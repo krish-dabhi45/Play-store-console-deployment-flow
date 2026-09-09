@@ -40,6 +40,14 @@ class Config(BaseModel):
     create_timeout: float = 60.0            # wait for the URL to reach /app/<id>/
     screenshot_dir: str = "screenshots"     # failure screenshots land here
 
+    # --- session recapture (mirrors the ASC pipeline's capture flow) ---
+    # When the profile is signed out, open a VISIBLE window and wait for a human
+    # to sign in, then retry — first login and expiry recovery use the same path.
+    # Set PLAY_SESSION_CAPTURE=0 on a CI box so it fails clearly instead of trying
+    # to pop a window nobody can see.
+    session_capture: bool = True
+    login_timeout: float = 300.0            # how long to wait for the human sign-in
+
     # --- handoff (used by YOUR androidpublisher REST automation, not by create) ---
     service_account_json: str = ""          # path to the service-account key; the
                                             # create step does not touch it — see README
@@ -84,6 +92,8 @@ def load_config(env_path: str = ".env") -> Config:
         "element_timeout": pick("PLAY_ELEMENT_TIMEOUT"),
         "create_timeout": pick("PLAY_CREATE_TIMEOUT"),
         "screenshot_dir": pick("PLAY_SCREENSHOT_DIR"),
+        "session_capture": _as_bool(pick("PLAY_SESSION_CAPTURE"), True),
+        "login_timeout": pick("PLAY_LOGIN_TIMEOUT"),
         "service_account_json": pick("PLAY_SERVICE_ACCOUNT_JSON"),
     }
     return Config(**{k: v for k, v in raw.items() if v is not None})

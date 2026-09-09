@@ -57,37 +57,45 @@ pip install -r requirements.txt
 cp .env.example .env          # set PLAY_DEVELOPER_ID (the number in your console URL)
 ```
 
-### Recommended: attach to a running Chrome (CDP)
+### Default (simplest): let the script own the browser
 
-Chrome 136+ refuses remote debugging on your **default** profile, so use a
-dedicated one. The helper does that:
-
-```bash
-./launch-chrome.sh            # opens Chrome (port 9222, dedicated profile)
-                              # → sign in to play.google.com/console once, leave it running
-```
-
-Then, with `PLAY_CDP_PORT=9222` in `.env`, every run drives that logged-in
-session and never closes it.
-
-### Or: let the script launch its own profile
-
-Leave `PLAY_CDP_PORT` unset. Sign in once:
+Leave `PLAY_CDP_PORT` unset. Just run it:
 
 ```bash
-PLAY_HEADLESS=0 python -m playconsole "throwaway — just signing in"
-  # a Chrome window opens → sign in → Ctrl-C once in. Login persists for months.
+python3 -m playconsole "My New App"
 ```
+
+- **First run / expired session:** a visible window opens, you sign in to
+  play.google.com/console, and the script continues automatically and creates the
+  app. This is the "recapture" path — first login and expiry recovery are the
+  same code.
+- **Every run after that:** the session is saved in the profile, so it runs
+  **headless** (no window) and just prints the app id. Login persists for months.
+
+You do **not** need `launch-chrome.sh` for this.
+
+### Optional: attach to a warm Chrome you keep running (CDP)
+
+Only if you want one always-on browser to attach to. Chrome 136+ refuses remote
+debugging on the **default** profile, so the helper uses a dedicated one. It
+**blocks the terminal** — run it in its own tab:
+
+```bash
+# terminal 1 (leave running):
+./launch-chrome.sh                    # port 9222, dedicated profile; sign in once
+# terminal 2:
+PLAY_CDP_PORT=9222 python3 -m playconsole "My New App"
+```
+
+In attach mode a new tab opens in that Chrome, does the create, and closes —
+the browser itself is never closed.
 
 ## Use
 
 ```bash
-python -m playconsole "My New App"                     # free app, en-US
-python -m playconsole "My Game" --game --paid --language en-GB
+python3 -m playconsole "My New App"                    # free app, en-US
+python3 -m playconsole "My Game" --game --paid --language en-GB
 ```
-
-In attach mode a new tab opens in your running Chrome, does the create, and
-closes; launch mode spawns a headless browser and stops it.
 
 Prints the **numeric app id** to stdout on success (exit 0). On failure it exits
 1, prints the reason, and writes a screenshot to `screenshots/`.

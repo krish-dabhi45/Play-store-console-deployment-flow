@@ -13,7 +13,7 @@ import sys
 import nodriver as uc  # provides the event loop nodriver expects
 
 from .config import load_config
-from .create_app import PlayConsoleError, create_app
+from .create_app import PlayConsoleError, SessionExpired, create_app
 
 
 def main() -> None:
@@ -31,6 +31,12 @@ def main() -> None:
         app_id = uc.loop().run_until_complete(create_app(
             cfg, app_name=a.app_name, language=a.language,
             is_game=a.game, is_free=not a.paid))
+    except SessionExpired as e:
+        # Only reachable when session_capture is off (e.g. CI) — otherwise
+        # create_app pops a sign-in window and retries.
+        print(f"error: {e}. Sign in once (PLAY_SESSION_CAPTURE=1, visible run) or "
+              f"attach to a logged-in Chrome.", file=sys.stderr)
+        sys.exit(2)
     except PlayConsoleError as e:
         print(f"error: {e}", file=sys.stderr)
         sys.exit(1)
