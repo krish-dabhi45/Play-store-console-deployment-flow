@@ -1,0 +1,4 @@
+# Browser-driven create step
+nodriver>=0.37            # real Chrome over CDP, no webdriver fingerprints
+pydantic>=2              # config model
+python-dotenv>=1.0       # read .env into a local mapping (never mutates os.environ)
