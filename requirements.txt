@@ -1,6 +1,7 @@
 # Browser-driven create step. Runs on Windows and macOS.
 nodriver>=0.50.3         # real Chrome over CDP; verified against 0.50.3 (needs
                          # host+port attach, mouse_click, scroll_into_view, apply)
+websockets>=13          # raw CDP socket for `python -m playconsole.capture`
 pydantic>=2              # config model
 python-dotenv>=1.0       # read .env into a local mapping (never mutates os.environ)
 

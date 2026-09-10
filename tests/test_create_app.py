@@ -53,27 +53,48 @@ def test_attach_mode():
     assert Config(developer_id="1", cdp_port="9222").cdp_port == 9222
 
 
-def test_port_open_closed():
-    from playconsole.create_app import _port_open
+def test_cdp_reachable_closed():
+    from playconsole.create_app import _cdp_reachable
     # A port nothing is on → False, fast, no exception.
-    assert _port_open("127.0.0.1", 1, timeout=0.2) is False
+    assert _cdp_reachable("127.0.0.1", 1, timeout=0.2) is False
 
 
-def test_discover_cdp_ports():
+def test_cdp_reachable_rejects_port_without_json_endpoints():
+    import http.server
+    import threading
+    from playconsole.create_app import _cdp_reachable
+
+    class NotFound(http.server.BaseHTTPRequestHandler):
+        def do_GET(self):
+            self.send_response(404)
+            self.end_headers()
+
+        def log_message(self, *a):
+            pass
+
+    srv = http.server.HTTPServer(("127.0.0.1", 0), NotFound)
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    try:
+        assert _cdp_reachable("127.0.0.1", srv.server_address[1]) is False
+    finally:
+        srv.shutdown()
+
+
+def test_discover_cdp_endpoints():
     import os
     import tempfile
-    from playconsole.create_app import _discover_cdp_ports
+    from playconsole.create_app import _discover_cdp_endpoints
     d = tempfile.mkdtemp()
     # Chrome's DevToolsActivePort: first line is the port, second the ws path.
     with open(os.path.join(d, "DevToolsActivePort"), "w") as f:
         f.write("54321\n/devtools/browser/abc123\n")
     cfg = Config(developer_id="1", cdp_port=9222, chrome_profile_dir=d)
-    assert 54321 in _discover_cdp_ports(cfg)
+    assert (54321, "/devtools/browser/abc123") in _discover_cdp_endpoints(cfg)
     # A dir with no file yields nothing from that dir.
     empty = tempfile.mkdtemp()
     cfg2 = Config(developer_id="1", cdp_port=9222, chrome_profile_dir=empty)
     # (may still find the OS-default Chrome's port on this machine; only assert our file isn't falsely reported)
-    assert 54321 not in _discover_cdp_ports(cfg2)
+    assert 54321 not in [p for p, _ in _discover_cdp_endpoints(cfg2)]
 
 
 def test_env_overrides_file(tmp_path=None):

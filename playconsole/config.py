@@ -35,6 +35,8 @@ class Config(BaseModel):
     # debug Chrome on chrome_profile_dir and attach (opt in explicitly).
     cdp_autolaunch: bool = False
     launch_timeout: float = 30.0            # wait for an auto-launched CDP port
+    approve_timeout: float = 60.0           # wait for you to click Allow on Chrome's
+                                            # "Allow remote debugging?" prompt
 
     # --- launch mode (used only when cdp_port is unset) ---
     chrome_profile_dir: str = "secrets/chrome_profile"  # dedicated, logged-in profile
@@ -90,6 +92,7 @@ def load_config(env_path: str = ".env") -> Config:
         "cdp_port": pick("PLAY_CDP_PORT"),
         "cdp_autolaunch": _as_bool(pick("PLAY_CDP_AUTOLAUNCH"), True),
         "launch_timeout": pick("PLAY_LAUNCH_TIMEOUT"),
+        "approve_timeout": pick("PLAY_APPROVE_TIMEOUT"),
         "chrome_profile_dir": pick("PLAY_CHROME_PROFILE_DIR"),
         "headless": _as_bool(pick("PLAY_HEADLESS"), True),
         "default_language": pick("PLAY_LANGUAGE"),

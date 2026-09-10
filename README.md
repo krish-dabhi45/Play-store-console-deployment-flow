@@ -71,7 +71,10 @@ on that port and drives the create in it. Two ways to have a Chrome there:
 **A. Your own live Chrome** — if you enabled remote debugging on it
 (`chrome://inspect/#remote-debugging`, Chrome 144+, or you launched it on a
 non-default profile with `--remote-debugging-port=9222`), the script uses your
-real, already-signed-in session. No extra login, real fingerprint.
+real, already-signed-in session. No extra login, real fingerprint. The toggle
+serves only a browser WebSocket (no `/json/*` endpoints), so the script reads
+that WebSocket address from Chrome's `DevToolsActivePort` file and attaches to
+it directly.
 
 **B. A dedicated Chrome** — if nothing is on the port, the script
 **auto-launches one** (cross-platform; finds Chrome on Win/Mac, or set
