@@ -50,51 +50,67 @@ Two different things hide in that question:
 So CDP helps only when the browser performs the create. It does not unlock a
 headless-HTTP path.
 
-## Setup
+**No login automation.** The browser you point at must already be signed in to
+the Play Console. If it is not, the script stops with `session login required` —
+it never types your password or drives a 2FA flow. You sign in once, by hand, in
+a real browser; the script only drives the create.
+
+## Setup (Windows + macOS)
 
 ```bash
 pip install -r requirements.txt
 cp .env.example .env          # set PLAY_DEVELOPER_ID (the number in your console URL)
 ```
 
-### Default (simplest): let the script own the browser
+### Recommended: attach to a debug-port Chrome (CDP)
 
-Leave `PLAY_CDP_PORT` unset. Just run it:
+Set `PLAY_CDP_PORT=9222`. On each run the script attaches to whatever Chrome is
+on that port and drives the create in it. Two ways to have a Chrome there:
 
-```bash
-python3 -m playconsole "My New App"
-```
+**A. Your own live Chrome** — if you enabled remote debugging on it
+(`chrome://inspect/#remote-debugging`, Chrome 144+, or you launched it on a
+non-default profile with `--remote-debugging-port=9222`), the script uses your
+real, already-signed-in session. No extra login, real fingerprint.
 
-- **First run / expired session:** a visible window opens, you sign in to
-  play.google.com/console, and the script continues automatically and creates the
-  app. This is the "recapture" path — first login and expiry recovery are the
-  same code.
-- **Every run after that:** the session is saved in the profile, so it runs
-  **headless** (no window) and just prints the app id. Login persists for months.
-
-You do **not** need `launch-chrome.sh` for this.
-
-### Optional: attach to a warm Chrome you keep running (CDP)
-
-Only if you want one always-on browser to attach to. Chrome 136+ refuses remote
-debugging on the **default** profile, so the helper uses a dedicated one. It
-**blocks the terminal** — run it in its own tab:
+**B. A dedicated Chrome** — if nothing is on the port, the script
+**auto-launches one** (cross-platform; finds Chrome on Win/Mac, or set
+`CHROME_BINARY`) on `PLAY_CHROME_PROFILE_DIR`. You sign in to it once by hand;
+the session persists for months.
 
 ```bash
-# terminal 1 (leave running):
-./launch-chrome.sh                    # port 9222, dedicated profile; sign in once
-# terminal 2:
-PLAY_CDP_PORT=9222 python3 -m playconsole "My New App"
+python -m playconsole "My New App"     # attaches to :9222, or auto-launches then attaches
 ```
 
-In attach mode a new tab opens in that Chrome, does the create, and closes —
-the browser itself is never closed.
+If the attached Chrome isn't signed in, the run stops with `session login
+required` — sign in once in that window and re-run. (No login automation.)
+
+### Or: headless launch mode (for a pipeline)
+
+Leave `PLAY_CDP_PORT` unset — nodriver then launches its own Chrome on
+`PLAY_CHROME_PROFILE_DIR`. That profile must be signed in first, which you do
+with the **same** launcher pointed at that dir, then close it (one Chrome per
+profile dir at a time):
+
+```bash
+python -m playconsole.launch_chrome --profile secrets/chrome_profile  # sign in, then close it
+python -m playconsole "My New App"        # PLAY_CDP_PORT unset → headless, reuses the profile
+```
+
+If the profile isn't signed in, the run stops with `session login required`.
 
 ## Use
 
+With `.env` filled (`PLAY_DEVELOPER_ID`, `PLAY_CDP_PORT`, `PLAY_APP_NAME`), the
+whole command is just:
+
 ```bash
-python3 -m playconsole "My New App"                    # free app, en-US
-python3 -m playconsole "My Game" --game --paid --language en-GB
+python -m playconsole
+```
+
+Any value can still be overridden on the command line:
+
+```bash
+python -m playconsole "My Game" --game --paid --language en-GB
 ```
 
 Prints the **numeric app id** to stdout on success (exit 0). On failure it exits

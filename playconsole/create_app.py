@@ -19,9 +19,10 @@ service-account androidpublisher REST API — see README, "Handoff".
 """
 from __future__ import annotations
 
+import asyncio
 import json
 import re
-import sys
+import socket
 import time
 from pathlib import Path
 
@@ -60,30 +61,16 @@ _CONSOLE_URL = "https://play.google.com/console"
 
 
 async def create_app(cfg: Config, *, app_name: str, language: str | None = None,
-                     is_game: bool = False, is_free: bool = True,
-                     auto_login: bool = True) -> str:
+                     is_game: bool = False, is_free: bool = True) -> str:
     """Create the app record and return its numeric Play Console app id.
 
-    If the session is expired and auto_login and cfg.session_capture are set, open
-    a visible window, wait for the human to sign in, then retry once — first login
-    and expiry recovery share this path. Does NOT set the package name (on Play it
-    binds on first bundle upload). Raises PlayConsoleError (with a screenshot) on
-    any other failure.
+    Requires a browser that is ALREADY signed in to the Play Console (attach to a
+    debug-port Chrome you logged into, or a launch-mode profile you logged into
+    once). This does NOT automate login — if no session is present it raises
+    SessionExpired("session login required"). Does NOT set the package name (on
+    Play it binds on first bundle upload). Raises PlayConsoleError (with a
+    screenshot) on any other browser-step failure.
     """
-    try:
-        return await _create_once(cfg, app_name=app_name, language=language,
-                                  is_game=is_game, is_free=is_free)
-    except SessionExpired:
-        if not (auto_login and cfg.session_capture):
-            raise
-        await interactive_login(cfg)
-        return await _create_once(cfg, app_name=app_name, language=language,
-                                  is_game=is_game, is_free=is_free)
-
-
-async def _create_once(cfg: Config, *, app_name: str, language: str | None,
-                       is_game: bool, is_free: bool) -> str:
-    """One create attempt. Raises SessionExpired if the profile is signed out."""
     import nodriver as uc  # lazy: pure helpers + REST-only users need no browser dep
 
     if not app_name or not app_name.strip():
@@ -92,9 +79,11 @@ async def _create_once(cfg: Config, *, app_name: str, language: str | None,
     url = _CREATE_URL.format(dev_id=cfg.developer_id)
 
     if cfg.attach_mode:
-        # Attach to a Chrome you started with --remote-debugging-port and signed
-        # in once. nodriver connects instead of spawning (host+port). We open a
-        # NEW tab and, on exit, close only that tab — never the user's browser.
+        # Attach to a debug-port Chrome (your real one, already signed in, or a
+        # dedicated one). If nothing is on the port and autolaunch is on, spawn a
+        # dedicated debug Chrome first. We open a NEW tab and, on exit, close only
+        # that tab — never the browser we attached to.
+        await _ensure_cdp_port(cfg)
         browser = await uc.start(host=cfg.cdp_host, port=cfg.cdp_port)
     else:
         profile = Path(cfg.chrome_profile_dir).expanduser()
@@ -120,11 +109,45 @@ async def _create_once(cfg: Config, *, app_name: str, language: str | None,
             browser.stop()
 
 
+def _port_open(host: str, port: int, timeout: float = 0.5) -> bool:
+    try:
+        with socket.create_connection((host, port), timeout=timeout):
+            return True
+    except OSError:
+        return False
+
+
+async def _ensure_cdp_port(cfg: Config) -> None:
+    """Guarantee a CDP endpoint is reachable at cdp_host:cdp_port. If one is
+    already there (your live Chrome, or a debug Chrome from a prior run), use it.
+    Otherwise, if autolaunch is on, spawn a dedicated debug Chrome on that port +
+    profile and wait for it to open."""
+    if _port_open(cfg.cdp_host, cfg.cdp_port):
+        return
+    if not cfg.cdp_autolaunch:
+        raise PlayConsoleError(
+            f"nothing is listening on {cfg.cdp_host}:{cfg.cdp_port}. Start a debug "
+            f"Chrome (python -m playconsole.launch_chrome) or set "
+            f"PLAY_CDP_AUTOLAUNCH=1.")
+    from .launch_chrome import launch
+    launch(cfg.cdp_port, cfg.chrome_profile_dir)      # detached; returns at once
+    deadline = time.monotonic() + cfg.launch_timeout
+    while not _port_open(cfg.cdp_host, cfg.cdp_port):
+        if time.monotonic() > deadline:
+            raise PlayConsoleError(
+                f"launched a debug Chrome but CDP port {cfg.cdp_port} did not open "
+                f"within {cfg.launch_timeout:.0f}s")
+        await asyncio.sleep(0.5)
+
+
 async def _guard_signed_in(tab, cfg: Config) -> None:
     url = await tab.evaluate("location.href", return_by_value=True) or ""
     if _LOGIN_HOST in url:
+        where = (f"the Chrome on {cfg.cdp_host}:{cfg.cdp_port}" if cfg.attach_mode
+                 else f"the profile at {cfg.chrome_profile_dir!r}")
         raise SessionExpired(
-            f"profile is not signed in to Google (create landed on {_LOGIN_HOST})")
+            f"session login required — {where} is not signed in to the Play "
+            f"Console. Sign in at {_CONSOLE_URL} in that browser, then re-run.")
 
 
 async def _fill_and_submit(tab, cfg: Config, *, app_name: str, is_game: bool,
@@ -142,7 +165,7 @@ async def _fill_and_submit(tab, cfg: Config, *, app_name: str, is_game: bool,
                                 timeout=cfg.element_timeout)
         if button is None:
             raise PlayConsoleError("the 'Create app' button was not found")
-        await button.click()
+        await _trusted_click(button)  # trusted gesture for the attestation-gated submit
 
         return await _wait_for_app_id(tab, cfg)
     except PlayConsoleError:
@@ -157,24 +180,43 @@ async def _fill_and_submit(tab, cfg: Config, *, app_name: str, is_game: bool,
 
 async def _find_app_name_input(tab, cfg: Config):
     """Return the app-name field, trying the specific selectors before the bare
-    one (which also matches the console's top-bar search box). Existence is probed
-    with a JS string result — evaluate() only unwraps truthy values, so a boolean
-    check would misreport 'not found', hence the '1'/'0' sentinel."""
-    for sel in _APP_NAME_SELECTORS:
-        present = await tab.evaluate(
-            f"document.querySelector({json.dumps(sel)}) ? '1' : '0'",
-            return_by_value=True)
-        if present == "1":
-            return await tab.select(sel, timeout=cfg.element_timeout)
-    raise PlayConsoleError(
-        "app-name input not found (tried: " + ", ".join(_APP_NAME_SELECTORS) + ")")
+    one (which also matches the console's top-bar search box). POLLS until one
+    appears or element_timeout — the create form is an Angular app that renders
+    after navigation, so a one-shot probe races the DOM and false-negatives.
+    Existence is probed with a JS string result — evaluate() only unwraps truthy
+    values, so a boolean check would misreport 'not found', hence '1'/'0'."""
+    deadline = time.monotonic() + cfg.element_timeout
+    while True:
+        for sel in _APP_NAME_SELECTORS:
+            present = await tab.evaluate(
+                f"document.querySelector({json.dumps(sel)}) ? '1' : '0'",
+                return_by_value=True)
+            if present == "1":
+                return await tab.select(sel, timeout=cfg.element_timeout)
+        if time.monotonic() > deadline:
+            raise PlayConsoleError(
+                "app-name input not found (tried: " + ", ".join(_APP_NAME_SELECTORS) + ")")
+        await tab.sleep(0.3)
+
+
+async def _trusted_click(el) -> None:
+    """Click via CDP's Input domain (real mouse events, isTrusted=true) so an
+    attestation-gated form sees a genuine gesture — nodriver's default .click()
+    runs el.click() through Runtime, which is isTrusted=false. Falls back to the
+    plain click if the element has no layout box (e.g. off-screen), so this is a
+    strict upgrade, never a regression."""
+    try:
+        await el.scroll_into_view()
+        await el.mouse_click()
+    except Exception:
+        await el.click()
 
 
 async def _click_label(tab, cfg: Config, text: str) -> None:
     el = await tab.find(text, best_match=True, timeout=cfg.element_timeout)
     if el is None:
         raise PlayConsoleError(f"could not find the control labelled {text!r}")
-    await el.click()
+    await _trusted_click(el)
 
 
 async def _check_all_declarations(tab, cfg: Config) -> None:
@@ -186,7 +228,7 @@ async def _check_all_declarations(tab, cfg: Config) -> None:
     for box in boxes:
         already = await box.apply("(el) => el.checked")
         if not already:
-            await box.click()
+            await _trusted_click(box)
 
 
 async def _wait_for_app_id(tab, cfg: Config) -> str:
@@ -215,50 +257,6 @@ async def _screenshot(tab, cfg: Config) -> str:
     except Exception:
         return "(screenshot unavailable)"
     return str(path)
-
-
-async def interactive_login(cfg: Config, *, timeout: float | None = None) -> None:
-    """Open a VISIBLE window on the Play Console and wait until a human signs in.
-
-    Used both for the very first login and to recapture an expired session. Cannot
-    be headless — Google's 2FA needs a real window. In attach mode the human signs
-    in to the already-running Chrome; in launch mode a visible browser is spawned
-    against the profile (so the saved session persists for later headless runs).
-    """
-    import nodriver as uc
-
-    timeout = cfg.login_timeout if timeout is None else timeout
-    print("Play Console session needs a sign-in — opening a window. Sign in to "
-          "play.google.com/console; this waits up to "
-          f"{timeout:.0f}s and then continues automatically.", file=sys.stderr)
-
-    if cfg.attach_mode:
-        browser = await uc.start(host=cfg.cdp_host, port=cfg.cdp_port)
-        tab = await browser.get(_CONSOLE_URL, new_tab=True)
-        cleanup = tab.close
-    else:
-        profile = Path(cfg.chrome_profile_dir).expanduser()
-        profile.mkdir(parents=True, exist_ok=True)
-        browser = await uc.start(user_data_dir=str(profile), headless=False)
-        tab = await browser.get(_CONSOLE_URL)
-        cleanup = None  # stop the whole browser below
-    try:
-        deadline = time.monotonic() + timeout
-        while time.monotonic() < deadline:
-            url = await tab.evaluate("location.href", return_by_value=True) or ""
-            if _LOGIN_HOST not in url and "play.google.com/console" in url:
-                await tab.sleep(1.0)  # let the session cookies settle to disk
-                return
-            await tab.sleep(1.0)
-        raise SessionExpired(f"sign-in not completed within {timeout:.0f}s")
-    finally:
-        if cleanup is not None:
-            try:
-                await cleanup()
-            except Exception:
-                pass
-        else:
-            browser.stop()
 
 
 def app_id_from_url(url: str) -> str | None:

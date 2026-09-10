@@ -28,8 +28,12 @@ class Config(BaseModel):
     # NOT launch its own browser — it drives your running, logged-in session, and
     # never closes it. When unset, create_app launches its own dedicated profile
     # (the fields below).
-    cdp_host: str = "localhost"
+    cdp_host: str = "127.0.0.1"
     cdp_port: int | None = None
+    # If nothing is listening on cdp_port, auto-launch a dedicated debug Chrome on
+    # it (chrome_profile_dir) and attach. Off → fail clearly instead of spawning.
+    cdp_autolaunch: bool = True
+    launch_timeout: float = 30.0            # wait for an auto-launched CDP port
 
     # --- launch mode (used only when cdp_port is unset) ---
     chrome_profile_dir: str = "secrets/chrome_profile"  # dedicated, logged-in profile
@@ -40,13 +44,10 @@ class Config(BaseModel):
     create_timeout: float = 60.0            # wait for the URL to reach /app/<id>/
     screenshot_dir: str = "screenshots"     # failure screenshots land here
 
-    # --- session recapture (mirrors the ASC pipeline's capture flow) ---
-    # When the profile is signed out, open a VISIBLE window and wait for a human
-    # to sign in, then retry — first login and expiry recovery use the same path.
-    # Set PLAY_SESSION_CAPTURE=0 on a CI box so it fails clearly instead of trying
-    # to pop a window nobody can see.
-    session_capture: bool = True
-    login_timeout: float = 300.0            # how long to wait for the human sign-in
+    # --- the app to create (so a filled .env needs no CLI args) ---
+    app_name: str = ""                      # PLAY_APP_NAME; CLI arg overrides it
+    is_game: bool = False                   # PLAY_APP_GAME (default: app)
+    is_free: bool = True                    # PLAY_APP_FREE (default: free)
 
     # --- handoff (used by YOUR androidpublisher REST automation, not by create) ---
     service_account_json: str = ""          # path to the service-account key; the
@@ -86,14 +87,17 @@ def load_config(env_path: str = ".env") -> Config:
         "developer_id": pick("PLAY_DEVELOPER_ID"),
         "cdp_host": pick("PLAY_CDP_HOST"),
         "cdp_port": pick("PLAY_CDP_PORT"),
+        "cdp_autolaunch": _as_bool(pick("PLAY_CDP_AUTOLAUNCH"), True),
+        "launch_timeout": pick("PLAY_LAUNCH_TIMEOUT"),
         "chrome_profile_dir": pick("PLAY_CHROME_PROFILE_DIR"),
         "headless": _as_bool(pick("PLAY_HEADLESS"), True),
         "default_language": pick("PLAY_LANGUAGE"),
         "element_timeout": pick("PLAY_ELEMENT_TIMEOUT"),
         "create_timeout": pick("PLAY_CREATE_TIMEOUT"),
         "screenshot_dir": pick("PLAY_SCREENSHOT_DIR"),
-        "session_capture": _as_bool(pick("PLAY_SESSION_CAPTURE"), True),
-        "login_timeout": pick("PLAY_LOGIN_TIMEOUT"),
+        "app_name": pick("PLAY_APP_NAME"),
+        "is_game": _as_bool(pick("PLAY_APP_GAME"), False),
+        "is_free": _as_bool(pick("PLAY_APP_FREE"), True),
         "service_account_json": pick("PLAY_SERVICE_ACCOUNT_JSON"),
     }
     return Config(**{k: v for k, v in raw.items() if v is not None})

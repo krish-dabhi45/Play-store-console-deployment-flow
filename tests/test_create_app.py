@@ -47,9 +47,27 @@ def test_attach_mode():
     assert Config(developer_id="1").attach_mode is False
     cfg = Config(developer_id="1", cdp_port=9222)
     assert cfg.attach_mode is True
-    assert cfg.cdp_host == "localhost"
+    assert cfg.cdp_host == "127.0.0.1"
+    assert cfg.cdp_autolaunch is True
     # pydantic coerces the string form the env/.env delivers
     assert Config(developer_id="1", cdp_port="9222").cdp_port == 9222
+
+
+def test_port_open_closed():
+    from playconsole.create_app import _port_open
+    # A port nothing is on → False, fast, no exception.
+    assert _port_open("127.0.0.1", 1, timeout=0.2) is False
+
+
+def test_ensure_cdp_port_no_autolaunch_raises():
+    import asyncio
+    from playconsole.create_app import _ensure_cdp_port, PlayConsoleError
+    cfg = Config(developer_id="1", cdp_port=1, cdp_autolaunch=False)  # port 1 closed
+    try:
+        asyncio.run(_ensure_cdp_port(cfg))
+    except PlayConsoleError:
+        return
+    raise AssertionError("expected PlayConsoleError when port closed + autolaunch off")
 
 
 def test_env_overrides_file(tmp_path=None):

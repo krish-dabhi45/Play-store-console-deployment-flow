@@ -7,8 +7,7 @@ from .create_app import (
     SessionExpired,
     app_id_from_url,
     create_app,
-    interactive_login,
 )
 
-__all__ = ["Config", "load_config", "create_app", "interactive_login",
+__all__ = ["Config", "load_config", "create_app",
            "PlayConsoleError", "SessionExpired", "app_id_from_url"]
