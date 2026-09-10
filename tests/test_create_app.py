@@ -48,7 +48,7 @@ def test_attach_mode():
     cfg = Config(developer_id="1", cdp_port=9222)
     assert cfg.attach_mode is True
     assert cfg.cdp_host == "127.0.0.1"
-    assert cfg.cdp_autolaunch is True
+    assert cfg.cdp_autolaunch is False   # off by default: never surprise-spawn a window
     # pydantic coerces the string form the env/.env delivers
     assert Config(developer_id="1", cdp_port="9222").cdp_port == 9222
 
@@ -59,15 +59,21 @@ def test_port_open_closed():
     assert _port_open("127.0.0.1", 1, timeout=0.2) is False
 
 
-def test_ensure_cdp_port_no_autolaunch_raises():
-    import asyncio
-    from playconsole.create_app import _ensure_cdp_port, PlayConsoleError
-    cfg = Config(developer_id="1", cdp_port=1, cdp_autolaunch=False)  # port 1 closed
-    try:
-        asyncio.run(_ensure_cdp_port(cfg))
-    except PlayConsoleError:
-        return
-    raise AssertionError("expected PlayConsoleError when port closed + autolaunch off")
+def test_discover_cdp_ports():
+    import os
+    import tempfile
+    from playconsole.create_app import _discover_cdp_ports
+    d = tempfile.mkdtemp()
+    # Chrome's DevToolsActivePort: first line is the port, second the ws path.
+    with open(os.path.join(d, "DevToolsActivePort"), "w") as f:
+        f.write("54321\n/devtools/browser/abc123\n")
+    cfg = Config(developer_id="1", cdp_port=9222, chrome_profile_dir=d)
+    assert 54321 in _discover_cdp_ports(cfg)
+    # A dir with no file yields nothing from that dir.
+    empty = tempfile.mkdtemp()
+    cfg2 = Config(developer_id="1", cdp_port=9222, chrome_profile_dir=empty)
+    # (may still find the OS-default Chrome's port on this machine; only assert our file isn't falsely reported)
+    assert 54321 not in _discover_cdp_ports(cfg2)
 
 
 def test_env_overrides_file(tmp_path=None):

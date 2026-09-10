@@ -30,9 +30,10 @@ request*. Two different gates. So:
 engine at all" is not — the engine is what mints the token.
 
 We use **nodriver** (real Chrome over CDP, no `navigator.webdriver` fingerprint)
-attached to a dedicated, already-signed-in profile — stealthier against BotGuard
-than a vanilla automated browser, and the same "trusted profile" pattern the ASC
-pipeline uses for Apple.
+attached to an already-signed-in Chrome — your own live browser, or a dedicated
+profile — and drive the create with **trusted** input events (`Input.dispatch*`,
+not synthetic `el.click()`). Stealthier against BotGuard than a vanilla automated
+browser, and the same "trusted profile" pattern the ASC pipeline uses for Apple.
 
 ## "Can't I just log in to Chrome and get everything via CDP?"
 
@@ -113,8 +114,9 @@ Any value can still be overridden on the command line:
 python -m playconsole "My Game" --game --paid --language en-GB
 ```
 
-Prints the **numeric app id** to stdout on success (exit 0). On failure it exits
-1, prints the reason, and writes a screenshot to `screenshots/`.
+Prints the **numeric app id** to stdout on success (exit 0). On a missing session
+it exits **2** with `session login required`; on any other failure it exits **1**,
+prints the reason, and writes a screenshot to `screenshots/`.
 
 From Python:
 
@@ -143,20 +145,33 @@ touches it.
 ## Maintenance
 
 The create form is an Angular/Material app with no stable element ids. The flow
-is driven by visible **label/button text** wherever possible; the one CSS
-selector (`input[type=text]` for the app-name field) is isolated at the top of
+is driven by visible **label/button text** wherever possible; the app-name field
+uses an ordered `_APP_NAME_SELECTORS` list (specific `aria-label`/`formcontrolname`
+before the bare `input[type=text]`, which also matches the console's top-bar
+search box), **polled** until it renders. Both are at the top of
 [`create_app.py`](playconsole/create_app.py). If Google changes the form, a step
-fails **loudly** with a screenshot — re-run with `PLAY_HEADLESS=0`, inspect, and
-update that one place.
+fails **loudly** with a screenshot in `screenshots/` — attach to a **visible**
+Chrome (so you can watch), inspect the element, and update that one place.
 
 ## Tests
 
 ```bash
-python -m pytest            # or: python tests/test_create_app.py
+python -m pytest tests/test_create_app.py     # unit: pure logic, no browser
+python tests/verify_smoke.py                  # E2E: real Chrome vs a mock form
 ```
 
-Covers the pure logic (app-id parsing, config precedence, validation) with no
-browser or network.
+- **Unit** — app-id parsing, config precedence/validation, `_port_open`, the
+  auto-launch guard. No browser, no network.
+- **E2E smoke** — spins up its own throwaway headless Chrome and a local mock
+  form the same shape as the create page, then runs the **real** helpers
+  (find-field, trusted clicks, checkbox toggling, app-id parse, screenshot). No
+  Google, no login, no real app. Prints `VERIFIED …` or fails with the reason.
+
+**Tested:** unit + E2E executed on macOS; the Windows code paths (Chrome
+discovery, detached launch) are audited but not executed here — run
+`python tests\verify_smoke.py` on Windows for execution proof there. The live
+Google-form selectors are confirmed by your first real run (fails loud if one
+differs).
 
 ## Security
 

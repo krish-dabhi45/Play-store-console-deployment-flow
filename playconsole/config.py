@@ -30,9 +30,10 @@ class Config(BaseModel):
     # (the fields below).
     cdp_host: str = "127.0.0.1"
     cdp_port: int | None = None
-    # If nothing is listening on cdp_port, auto-launch a dedicated debug Chrome on
-    # it (chrome_profile_dir) and attach. Off → fail clearly instead of spawning.
-    cdp_autolaunch: bool = True
+    # If nothing is listening on cdp_port: OFF (default) → fail with clear
+    # instructions, never surprise-spawn a window. ON → auto-launch a dedicated
+    # debug Chrome on chrome_profile_dir and attach (opt in explicitly).
+    cdp_autolaunch: bool = False
     launch_timeout: float = 30.0            # wait for an auto-launched CDP port
 
     # --- launch mode (used only when cdp_port is unset) ---

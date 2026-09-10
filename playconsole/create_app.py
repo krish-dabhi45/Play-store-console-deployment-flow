@@ -21,8 +21,10 @@ from __future__ import annotations
 
 import asyncio
 import json
+import os
 import re
 import socket
+import sys
 import time
 from pathlib import Path
 
@@ -79,12 +81,12 @@ async def create_app(cfg: Config, *, app_name: str, language: str | None = None,
     url = _CREATE_URL.format(dev_id=cfg.developer_id)
 
     if cfg.attach_mode:
-        # Attach to a debug-port Chrome (your real one, already signed in, or a
-        # dedicated one). If nothing is on the port and autolaunch is on, spawn a
-        # dedicated debug Chrome first. We open a NEW tab and, on exit, close only
-        # that tab — never the browser we attached to.
-        await _ensure_cdp_port(cfg)
-        browser = await uc.start(host=cfg.cdp_host, port=cfg.cdp_port)
+        # Attach to a debug-port Chrome: the configured port, else one discovered
+        # via DevToolsActivePort, else (only if autolaunch) a spawned dedicated
+        # one. We open a NEW tab and, on exit, close only that tab — never the
+        # browser we attached to.
+        port = await _resolve_cdp_port(cfg)
+        browser = await uc.start(host=cfg.cdp_host, port=port)
     else:
         profile = Path(cfg.chrome_profile_dir).expanduser()
         profile.mkdir(parents=True, exist_ok=True)
@@ -117,27 +119,69 @@ def _port_open(host: str, port: int, timeout: float = 0.5) -> bool:
         return False
 
 
-async def _ensure_cdp_port(cfg: Config) -> None:
-    """Guarantee a CDP endpoint is reachable at cdp_host:cdp_port. If one is
-    already there (your live Chrome, or a debug Chrome from a prior run), use it.
-    Otherwise, if autolaunch is on, spawn a dedicated debug Chrome on that port +
-    profile and wait for it to open."""
-    if _port_open(cfg.cdp_host, cfg.cdp_port):
-        return
+def _default_chrome_user_data_dir() -> Path | None:
+    """The OS-default Chrome user-data-dir, where DevToolsActivePort is written
+    when you enable chrome://inspect/#remote-debugging on your everyday Chrome."""
+    home = Path.home()
+    if sys.platform == "darwin":
+        return home / "Library" / "Application Support" / "Google" / "Chrome"
+    if sys.platform.startswith("win"):
+        local = os.environ.get("LOCALAPPDATA")
+        return Path(local) / "Google" / "Chrome" / "User Data" if local else None
+    return home / ".config" / "google-chrome"
+
+
+def _discover_cdp_ports(cfg: Config) -> list[int]:
+    """CDP ports found in DevToolsActivePort files — the file Chrome writes (first
+    line = port) whenever it runs with remote debugging on. We check our dedicated
+    profile and the OS-default Chrome profile. This finds a Chrome that is ALREADY
+    exposing CDP (a launch_chrome one, or your Chrome after the chrome://inspect
+    toggle); a normal Chrome with debugging OFF writes no such file, so there is
+    nothing to discover — that is a real limit, not a bug."""
+    ports: list[int] = []
+    for d in (Path(cfg.chrome_profile_dir).expanduser(), _default_chrome_user_data_dir()):
+        if not d:
+            continue
+        try:
+            first = (d / "DevToolsActivePort").read_text().splitlines()[0].strip()
+            port = int(first)
+        except (OSError, ValueError, IndexError):
+            continue
+        if port not in ports:
+            ports.append(port)
+    return ports
+
+
+async def _resolve_cdp_port(cfg: Config) -> int:
+    """Return a reachable CDP port to attach to: the configured one if live, else
+    a Chrome already exposing CDP (discovered via DevToolsActivePort), else — only
+    when PLAY_CDP_AUTOLAUNCH is set — a freshly spawned dedicated Chrome. Never
+    spawns silently."""
+    if cfg.cdp_port and _port_open(cfg.cdp_host, cfg.cdp_port):
+        return cfg.cdp_port
+    for port in _discover_cdp_ports(cfg):
+        if _port_open(cfg.cdp_host, port):
+            return port
     if not cfg.cdp_autolaunch:
         raise PlayConsoleError(
-            f"nothing is listening on {cfg.cdp_host}:{cfg.cdp_port}. Start a debug "
-            f"Chrome (python -m playconsole.launch_chrome) or set "
-            f"PLAY_CDP_AUTOLAUNCH=1.")
+            f"no Chrome is exposing CDP (checked port {cfg.cdp_port} and any "
+            f"DevToolsActivePort files). This script never opens your everyday "
+            f"Chrome for you. Do ONE of:\n"
+            f"  1. python -m playconsole.launch_chrome  (own terminal), sign in, "
+            f"leave it open;\n"
+            f"  2. enable chrome://inspect/#remote-debugging on your Chrome;\n"
+            f"  3. set PLAY_CDP_AUTOLAUNCH=1 to spawn a dedicated Chrome window.")
     from .launch_chrome import launch
-    launch(cfg.cdp_port, cfg.chrome_profile_dir)      # detached; returns at once
+    port = cfg.cdp_port or 9222
+    launch(port, cfg.chrome_profile_dir)              # detached; returns at once
     deadline = time.monotonic() + cfg.launch_timeout
-    while not _port_open(cfg.cdp_host, cfg.cdp_port):
+    while not _port_open(cfg.cdp_host, port):
         if time.monotonic() > deadline:
             raise PlayConsoleError(
-                f"launched a debug Chrome but CDP port {cfg.cdp_port} did not open "
-                f"within {cfg.launch_timeout:.0f}s")
+                f"launched a debug Chrome but CDP port {port} did not open within "
+                f"{cfg.launch_timeout:.0f}s")
         await asyncio.sleep(0.5)
+    return port
 
 
 async def _guard_signed_in(tab, cfg: Config) -> None:
