@@ -26,14 +26,14 @@ request*. Two different gates. So:
 | replay a token captured from a browser | ❌ | single-use, seconds-lived, nonce-bound |
 | **run a real Chrome engine and let the page mint it** | ✅ | this repo |
 
-"No visible window" (**headless**) is achievable and is the default. "No browser
-engine at all" is not — the engine is what mints the token.
+"No browser engine at all" is not possible — the engine is what mints the token.
+So this tool is **attach-only**: it never opens a browser. It attaches over CDP to
+a Chrome **you** already started with a debug port and drives the create there.
 
 We use **nodriver** (real Chrome over CDP, no `navigator.webdriver` fingerprint)
-attached to an already-signed-in Chrome — your own live browser, or a dedicated
-profile — and drive the create with **trusted** input events (`Input.dispatch*`,
-not synthetic `el.click()`). Stealthier against BotGuard than a vanilla automated
-browser, and the same "trusted profile" pattern the ASC pipeline uses for Apple.
+against your already-signed-in Chrome and drive the create with **trusted** input
+events (`Input.dispatch*`, not synthetic `el.click()`). Stealthier against
+BotGuard than a vanilla automated browser.
 
 ## "Can't I just log in to Chrome and get everything via CDP?"
 
@@ -63,41 +63,38 @@ pip install -r requirements.txt
 cp .env.example .env          # set PLAY_DEVELOPER_ID (the number in your console URL)
 ```
 
-### Recommended: attach to a debug-port Chrome (CDP)
+### The flow (attach-only — the tool never opens a window)
 
-Set `PLAY_CDP_PORT=9222`. On each run the script attaches to whatever Chrome is
-on that port and drives the create in it. Two ways to have a Chrome there:
+1. **You start Chrome once with a debug port**, sign in to the Play Console, and
+   leave it open. `--user-data-dir` must be a **non-default** dir (Chrome 136+
+   ignores the debug flag on the default profile):
 
-**A. Your own live Chrome** — if you enabled remote debugging on it
-(`chrome://inspect/#remote-debugging`, Chrome 144+, or you launched it on a
-non-default profile with `--remote-debugging-port=9222`), the script uses your
-real, already-signed-in session. No extra login, real fingerprint.
+   ```bash
+   # macOS
+   "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome" \
+     --remote-debugging-port=9222 --user-data-dir="$HOME/pc-chrome"
+   # Windows
+   "C:\Program Files\Google\Chrome\Application\chrome.exe" \
+     --remote-debugging-port=9222 --user-data-dir="%USERPROFILE%\pc-chrome"
+   ```
 
-**B. A dedicated Chrome** — if nothing is on the port, the script
-**auto-launches one** (cross-platform; finds Chrome on Win/Mac, or set
-`CHROME_BINARY`) on `PLAY_CHROME_PROFILE_DIR`. You sign in to it once by hand;
-the session persists for months.
+   **The `chrome://inspect/#remote-debugging` toggle does NOT work** — Chrome
+   gates that endpoint behind a manual "Allow debugging" approval automation
+   can't click. Use the flag.
+
+2. **Run the script.** It looks for a CDP debug port — `PLAY_CDP_PORT` first,
+   then auto-discovered from Chrome's `DevToolsActivePort` file — and validates
+   it (`/json/version`) so a stale port or the toggle endpoint is skipped.
+   - **Port found** → attaches, opens a new tab, drives the create, prints the
+     app id, closes only its tab. Your browser is otherwise never touched.
+   - **No port found** → stops with `No Chrome debugging port found` plus the
+     exact start command above. **It does not open a window.**
+   - **Port found but Chrome not signed in** → stops with `session login
+     required`. Sign in once in that window and re-run.
 
 ```bash
-python -m playconsole "My New App"     # attaches to :9222, or auto-launches then attaches
+python -m playconsole
 ```
-
-If the attached Chrome isn't signed in, the run stops with `session login
-required` — sign in once in that window and re-run. (No login automation.)
-
-### Or: headless launch mode (for a pipeline)
-
-Leave `PLAY_CDP_PORT` unset — nodriver then launches its own Chrome on
-`PLAY_CHROME_PROFILE_DIR`. That profile must be signed in first, which you do
-with the **same** launcher pointed at that dir, then close it (one Chrome per
-profile dir at a time):
-
-```bash
-python -m playconsole.launch_chrome --profile secrets/chrome_profile  # sign in, then close it
-python -m playconsole "My New App"        # PLAY_CDP_PORT unset → headless, reuses the profile
-```
-
-If the profile isn't signed in, the run stops with `session login required`.
 
 ## Use
 
@@ -160,15 +157,15 @@ python -m pytest tests/test_create_app.py     # unit: pure logic, no browser
 python tests/verify_smoke.py                  # E2E: real Chrome vs a mock form
 ```
 
-- **Unit** — app-id parsing, config precedence/validation, `_port_open`, the
-  auto-launch guard. No browser, no network.
+- **Unit** — app-id parsing, config precedence/validation, `_port_open`,
+  `DevToolsActivePort` discovery. No browser, no network.
 - **E2E smoke** — spins up its own throwaway headless Chrome and a local mock
   form the same shape as the create page, then runs the **real** helpers
   (find-field, trusted clicks, checkbox toggling, app-id parse, screenshot). No
   Google, no login, no real app. Prints `VERIFIED …` or fails with the reason.
 
-**Tested:** unit + E2E executed on macOS; the Windows code paths (Chrome
-discovery, detached launch) are audited but not executed here — run
+**Tested:** unit + E2E executed on macOS; the Windows code path (the default
+Chrome `DevToolsActivePort` location) is audited but not executed here — run
 `python tests\verify_smoke.py` on Windows for execution proof there. The live
 Google-form selectors are confirmed by your first real run (fails loud if one
 differs).

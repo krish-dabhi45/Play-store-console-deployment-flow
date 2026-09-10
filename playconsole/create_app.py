@@ -10,22 +10,22 @@ hash and cannot be minted by an HTTP client no matter how correct the cookies +
 SAPISIDHASH are — authentication answers "who are you", the token answers "was
 this a real browser". So THIS step must run inside a real Chrome engine.
 
-We drive Chrome with nodriver (real Chrome over CDP, no webdriver fingerprints)
-attached to a dedicated, already-signed-in profile. Headless by default: no
-visible window, but the browser engine still runs, which is what mints the token.
+ATTACH-ONLY: this never launches a browser. It attaches over CDP (nodriver, no
+webdriver fingerprint) to a Chrome YOU already started with --remote-debugging-
+port and signed in, and drives the create there. If no debug port is found it
+stops with a message. The browser engine (yours) is what mints the token.
 
 Everything AFTER create (bundle upload, listing, rollout) stays on the
 service-account androidpublisher REST API — see README, "Handoff".
 """
 from __future__ import annotations
 
-import asyncio
 import json
 import os
 import re
-import socket
 import sys
 import time
+import urllib.request
 from pathlib import Path
 
 from .config import Config
@@ -38,8 +38,9 @@ _LOGIN_HOST = "accounts.google.com"
 # The ONE maintenance point. Play Console is an Angular/Material app with no
 # stable element ids, so the flow is driven by visible label/button TEXT (stable
 # across releases) wherever possible, and by these selectors otherwise. If a step
-# fails, re-run with PLAY_HEADLESS=0, inspect the create form, update this.
-# ponytail: selectors track the live Play Console DOM — the known upgrade point.
+# fails, attach to a VISIBLE Chrome (so you can watch), inspect the create form,
+# and update this. ponytail: selectors track the live Play Console DOM — the
+# known upgrade point.
 #
 # App-name field: tried most-specific first. The bare input[type=text] is LAST
 # because the console shell has a top-bar search box that also matches it — the
@@ -66,57 +67,49 @@ async def create_app(cfg: Config, *, app_name: str, language: str | None = None,
                      is_game: bool = False, is_free: bool = True) -> str:
     """Create the app record and return its numeric Play Console app id.
 
-    Requires a browser that is ALREADY signed in to the Play Console (attach to a
-    debug-port Chrome you logged into, or a launch-mode profile you logged into
-    once). This does NOT automate login — if no session is present it raises
-    SessionExpired("session login required"). Does NOT set the package name (on
-    Play it binds on first bundle upload). Raises PlayConsoleError (with a
-    screenshot) on any other browser-step failure.
+    ATTACH-ONLY: this never launches a browser. It attaches to a Chrome already
+    exposing a CDP debug port and drives the create there. If no debug port is
+    found it raises PlayConsoleError telling you to start one. Requires that Chrome
+    to be signed in to the Play Console (else SessionExpired). Does NOT set the
+    package name (on Play it binds on first bundle upload). Raises PlayConsoleError
+    (with a screenshot) on any other browser-step failure.
     """
     import nodriver as uc  # lazy: pure helpers + REST-only users need no browser dep
 
     if not app_name or not app_name.strip():
         raise PlayConsoleError("app_name is required")
-    language = language or cfg.default_language
     url = _CREATE_URL.format(dev_id=cfg.developer_id)
 
-    if cfg.attach_mode:
-        # Attach to a debug-port Chrome: the configured port, else one discovered
-        # via DevToolsActivePort, else (only if autolaunch) a spawned dedicated
-        # one. We open a NEW tab and, on exit, close only that tab — never the
-        # browser we attached to.
-        port = await _resolve_cdp_port(cfg)
-        browser = await uc.start(host=cfg.cdp_host, port=port)
-    else:
-        profile = Path(cfg.chrome_profile_dir).expanduser()
-        profile.mkdir(parents=True, exist_ok=True)
-        browser = await uc.start(
-            user_data_dir=str(profile), headless=cfg.headless,
-            browser_args=[f"--lang={language}"])
-
+    # Attach to the existing debug Chrome. Open a NEW tab and, on exit, close only
+    # that tab — never touch the browser itself (it is the user's own).
+    browser = await _open_browser(cfg, uc)
     tab = None
     try:
-        tab = await browser.get(url, new_tab=cfg.attach_mode)
+        tab = await browser.get(url, new_tab=True)
         await _guard_signed_in(tab, cfg)
         return await _fill_and_submit(
             tab, cfg, app_name=app_name.strip(), is_game=is_game, is_free=is_free)
     finally:
-        if cfg.attach_mode:
-            if tab is not None:
-                try:
-                    await tab.close()
-                except Exception:
-                    pass  # leaving a tab open is never worth crashing the caller
-        else:
-            browser.stop()
+        if tab is not None:
+            try:
+                await tab.close()
+            except Exception:
+                pass  # leaving a tab open is never worth crashing the caller
 
 
-def _port_open(host: str, port: int, timeout: float = 0.5) -> bool:
+def _cdp_ws_url(host: str, port: int, timeout: float = 1.5) -> str | None:
+    """The browser-level webSocketDebuggerUrl if host:port is a REAL, attachable
+    CDP endpoint, else None. A plain TCP-open check is not enough: a stale
+    DevToolsActivePort, a non-Chrome process, or a chrome://inspect-toggle
+    endpoint (whose CDP is gated behind Chrome's manual 'Allow' approval and does
+    not serve an attachable /json/version) all accept a socket but cannot be
+    driven. Only an endpoint that returns this URL is usable by nodriver."""
     try:
-        with socket.create_connection((host, port), timeout=timeout):
-            return True
-    except OSError:
-        return False
+        with urllib.request.urlopen(f"http://{host}:{port}/json/version",
+                                    timeout=timeout) as r:
+            return json.loads(r.read().decode()).get("webSocketDebuggerUrl")
+    except Exception:
+        return None
 
 
 def _default_chrome_user_data_dir() -> Path | None:
@@ -134,10 +127,10 @@ def _default_chrome_user_data_dir() -> Path | None:
 def _discover_cdp_ports(cfg: Config) -> list[int]:
     """CDP ports found in DevToolsActivePort files — the file Chrome writes (first
     line = port) whenever it runs with remote debugging on. We check our dedicated
-    profile and the OS-default Chrome profile. This finds a Chrome that is ALREADY
-    exposing CDP (a launch_chrome one, or your Chrome after the chrome://inspect
-    toggle); a normal Chrome with debugging OFF writes no such file, so there is
-    nothing to discover — that is a real limit, not a bug."""
+    profile and the OS-default Chrome profile. This finds a Chrome that YOU already
+    started with --remote-debugging-port; a normal Chrome with debugging OFF writes
+    no such file, so there is nothing to discover — that is a real limit, not a
+    bug. This tool never starts a Chrome itself."""
     ports: list[int] = []
     for d in (Path(cfg.chrome_profile_dir).expanduser(), _default_chrome_user_data_dir()):
         if not d:
@@ -152,46 +145,69 @@ def _discover_cdp_ports(cfg: Config) -> list[int]:
     return ports
 
 
-async def _resolve_cdp_port(cfg: Config) -> int:
-    """Return a reachable CDP port to attach to: the configured one if live, else
-    a Chrome already exposing CDP (discovered via DevToolsActivePort), else — only
-    when PLAY_CDP_AUTOLAUNCH is set — a freshly spawned dedicated Chrome. Never
-    spawns silently."""
-    if cfg.cdp_port and _port_open(cfg.cdp_host, cfg.cdp_port):
-        return cfg.cdp_port
-    for port in _discover_cdp_ports(cfg):
-        if _port_open(cfg.cdp_host, port):
-            return port
-    if not cfg.cdp_autolaunch:
-        raise PlayConsoleError(
-            f"no Chrome is exposing CDP (checked port {cfg.cdp_port} and any "
-            f"DevToolsActivePort files). This script never opens your everyday "
-            f"Chrome for you. Do ONE of:\n"
-            f"  1. python -m playconsole.launch_chrome  (own terminal), sign in, "
-            f"leave it open;\n"
-            f"  2. enable chrome://inspect/#remote-debugging on your Chrome;\n"
-            f"  3. set PLAY_CDP_AUTOLAUNCH=1 to spawn a dedicated Chrome window.")
-    from .launch_chrome import launch
+def _attachable_ports(cfg: Config) -> list[int]:
+    """Ports that are REAL, attachable CDP endpoints (validated via /json/version):
+    the configured one first, then any discovered from DevToolsActivePort."""
+    out: list[int] = []
+    for port in ([cfg.cdp_port] if cfg.cdp_port else []) + _discover_cdp_ports(cfg):
+        if port and port not in out and _cdp_ws_url(cfg.cdp_host, port):
+            out.append(port)
+    return out
+
+
+def _no_port_message(cfg: Config, attach_error: Exception | None = None) -> str:
     port = cfg.cdp_port or 9222
-    launch(port, cfg.chrome_profile_dir)              # detached; returns at once
-    deadline = time.monotonic() + cfg.launch_timeout
-    while not _port_open(cfg.cdp_host, port):
-        if time.monotonic() > deadline:
-            raise PlayConsoleError(
-                f"launched a debug Chrome but CDP port {port} did not open within "
-                f"{cfg.launch_timeout:.0f}s")
-        await asyncio.sleep(0.5)
-    return port
+    detail = ""
+    if attach_error is not None:
+        detail = (f"\nA CDP port was reachable but could not be driven "
+                  f"({attach_error}). If you enabled chrome://inspect/#remote-"
+                  f"debugging, that endpoint is NOT usable — it needs Chrome's "
+                  f"manual 'Allow debugging' approval. Use the --remote-debugging-"
+                  f"port flag below instead.")
+    return (
+        f"No Chrome debugging port found. This tool never opens a browser — it "
+        f"only attaches to a Chrome you already started with a debug port.{detail}\n"
+        f"Start Chrome ONCE with a debug port, sign in to the Play Console, and "
+        f"leave it open:\n"
+        f"  macOS:   \"/Applications/Google Chrome.app/Contents/MacOS/Google Chrome\" "
+        f"--remote-debugging-port={port} --user-data-dir=\"$HOME/pc-chrome\"\n"
+        f"  Windows: \"C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe\" "
+        f"--remote-debugging-port={port} --user-data-dir=\"%USERPROFILE%\\pc-chrome\"\n"
+        f"Then re-run. (PLAY_CDP_PORT={port} must match the port you used.)")
+
+
+async def _open_browser(cfg: Config, uc):
+    """Attach to a Chrome already exposing a CDP debug port. Never launches one.
+
+    Finds a validated endpoint (configured port + any discovered from
+    DevToolsActivePort) and attaches. If none is attachable, raises with clear
+    instructions — it does NOT spawn a window."""
+    last_err: Exception | None = None
+    for port in _attachable_ports(cfg):
+        try:
+            return await uc.start(host=cfg.cdp_host, port=port)
+        except Exception as e:                      # gated/incompatible endpoint
+            last_err = e
+    raise PlayConsoleError(_no_port_message(cfg, last_err))
 
 
 async def _guard_signed_in(tab, cfg: Config) -> None:
-    url = await tab.evaluate("location.href", return_by_value=True) or ""
-    if _LOGIN_HOST in url:
-        where = (f"the Chrome on {cfg.cdp_host}:{cfg.cdp_port}" if cfg.attach_mode
-                 else f"the profile at {cfg.chrome_profile_dir!r}")
-        raise SessionExpired(
-            f"session login required — {where} is not signed in to the Play "
-            f"Console. Sign in at {_CONSOLE_URL} in that browser, then re-run.")
+    # A not-signed-in Chrome bounces create-new-app to the Google login. Reading
+    # the URL once can catch it mid-redirect (or too early), so poll until it
+    # settles: land on the login host → not signed in; a stable non-login URL →
+    # proceed (the fill step still errors loudly if it is not the create form).
+    prev = None
+    for _ in range(20):                              # ~6s max
+        url = await tab.evaluate("location.href", return_by_value=True) or ""
+        if _LOGIN_HOST in url:
+            raise SessionExpired(
+                f"session login required — the debug Chrome on {cfg.cdp_host} is "
+                f"not signed in to the Play Console. Sign in at {_CONSOLE_URL} in "
+                f"that browser, then re-run.")
+        if url and url == prev:
+            return
+        prev = url
+        await tab.sleep(0.3)
 
 
 async def _fill_and_submit(tab, cfg: Config, *, app_name: str, is_game: bool,
