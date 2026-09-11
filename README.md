@@ -7,49 +7,30 @@ service-account REST automation. This repo owns only the create step.
 
 ## Why this needs a browser (the non-vague version)
 
-Play Console gates app creation behind **`leafblower`** — Google's browser
-attestation (BotGuard family). Confirmed from a live create-app network capture:
-the flow does `GET /leafblower?action=INITIAL_ACTION` → runs a ~98 KB obfuscated
-JS program → `POST /leafblower` with a ~2 KB opaque token
-(`{"1":1,"2":">EJchl_NJAAb…",…}`). Only then does the create succeed.
+Creating an app is a first-party Play Console call, not a public REST endpoint:
 
-That token is **the output of running Google's obfuscated JS in a real browser
-engine** against a single-use, seconds-lived server nonce. It is **not a hash**
-and cannot be produced by an HTTP client — your cookies + `SAPISIDHASH`
-authenticate *who you are*; the token attests *that a real browser made the
-request*. Two different gates. So:
+```
+POST playconsoleapps-pa.clients6.google.com/v1/developers/<devId>:createAppV2
+```
 
-| Approach | Works? | Why |
-|---|---|---|
-| `requests`/`httpx` + cookies + SAPISIDHASH | ❌ | no attestation token; `leafblower` rejects it |
-| compute the token with `hashlib`/crypto | ❌ | it is program output over a re-obfuscated VM, not a hash |
-| replay a token captured from a browser | ❌ | single-use, seconds-lived, nonce-bound |
-| **run a real Chrome engine and let the page mint it** | ✅ | this repo |
+authenticated by your Google login **cookies** plus a `SAPISIDHASH` header —
+`sha1("<ms timestamp> <SAPISID cookie> https://play.google.com")`, confirmed
+against a real capture. The auth headers ride inside the URL's `$httpHeaders`
+parameter; the cookies ride as normal request cookies.
 
-"No browser engine at all" is not possible — the engine is what mints the token.
-So this tool is **attach-only**: it never opens a browser. It attaches over CDP to
-a Chrome **you** already started with a debug port and drives the create there.
+A real create-app capture (`secrets/captures/`) also shows two `leafblower` calls
+(`GET …?action=INITIAL_ACTION` → a ~98 KB obfuscated JS program → `POST` with a
+~2 KB token) — **but those run on page load, and `createAppV2` carries no such
+token.** So the create call is gated by *credentials*, not by browser attestation.
 
-We use **nodriver** (real Chrome over CDP, no `navigator.webdriver` fingerprint)
-against your already-signed-in Chrome and drive the create with **trusted** input
-events (`Input.dispatch*`, not synthetic `el.click()`). Stealthier against
-BotGuard than a vanilla automated browser.
+We still run the create **inside your Chrome** rather than from Python — the tool
+attaches over CDP and issues the `fetch()` from an open `play.google.com/console`
+tab. That way:
 
-## "Can't I just log in to Chrome and get everything via CDP?"
-
-Two different things hide in that question:
-
-- **Attach to your logged-in Chrome via CDP and let *that browser* create the
-  app** → **yes.** This is the recommended mode below. nodriver attaches to a
-  running Chrome (`host`+`port`) instead of spawning, and the real browser mints
-  the `leafblower` token because it *is* the real browser.
-- **Pull cookies/session out via CDP, then hit the server from Python** →
-  **no.** CDP dumps every cookie, but the wall is *attestation, not
-  credentials*. A perfect session still has no leafblower token; only a browser
-  *executing the create* produces one.
-
-So CDP helps only when the browser performs the create. It does not unlock a
-headless-HTTP path.
+- your session **never leaves the browser** — no cookie is copied into Python;
+- Chrome attaches the exact first-party cookies, `Origin` and browser headers the
+  real UI sends, so nothing is subtly wrong;
+- the `SAPISIDHASH` is computed in-page from the live cookie.
 
 **No login automation.** The browser you point at must already be signed in to
 the Play Console. If it is not, the script stops with `session login required` —
@@ -63,66 +44,87 @@ pip install -r requirements.txt
 cp .env.example .env          # set PLAY_DEVELOPER_ID (the number in your console URL)
 ```
 
-### The flow (attach-only — the tool never opens a window)
+### How it creates the app (default: direct API call)
 
-1. **You start Chrome once with a debug port**, sign in to the Play Console, and
-   leave it open. `--user-data-dir` must be a **non-default** dir (Chrome 136+
-   ignores the debug flag on the default profile):
+By default `playconsole` does **not** fill in the create form. It attaches to
+your signed-in Chrome and, from an open `play.google.com/console` tab, issues the
+same request the form would:
 
-   ```bash
-   # macOS
-   "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome" \
-     --remote-debugging-port=9222 --user-data-dir="$HOME/pc-chrome"
-   # Windows
-   "C:\Program Files\Google\Chrome\Application\chrome.exe" \
-     --remote-debugging-port=9222 --user-data-dir="%USERPROFILE%\pc-chrome"
-   ```
+```
+POST playconsoleapps-pa.clients6.google.com/v1/developers/<devId>:createAppV2
+```
 
-   **The `chrome://inspect/#remote-debugging` toggle does NOT work** — Chrome
-   gates that endpoint behind a manual "Allow debugging" approval automation
-   can't click. Use the flag.
+authenticated by the browser's own cookies + `SAPISIDHASH`
+(`sha1("<ms> <SAPISID cookie> https://play.google.com")`, verified against a real
+capture). The fetch runs *inside* the tab, so Chrome attaches the exact cookies
+and headers — **nothing is copied out of the browser**, and no attestation token
+is involved (leafblower runs on page load, not on the create call).
 
-2. **Run the script.** It looks for a CDP debug port — `PLAY_CDP_PORT` first,
-   then auto-discovered from Chrome's `DevToolsActivePort` file — and validates
-   it (`/json/version`) so a stale port or the toggle endpoint is skipped.
-   - **Port found** → attaches, opens a new tab, drives the create, prints the
-     app id, closes only its tab. Your browser is otherwise never touched.
-   - **No port found** → stops with `No Chrome debugging port found` plus the
-     exact start command above. **It does not open a window.**
-   - **Port found but Chrome not signed in** → stops with `session login
-     required`. Sign in once in that window and re-run.
+Supported today: **App + Free** with all declarations ticked — the exact field
+set captured from a real create. `--game` / `--paid` are **refused**, not guessed,
+because those field values were not captured. Re-capture one
+(`python -m playconsole.capture`) to add them.
+
+### Getting a Chrome the tool can attach to
+
+Enable remote debugging on your everyday Chrome
+(`chrome://inspect/#remote-debugging`, Chrome 144+), **or** run the dedicated
+launcher and sign in once:
 
 ```bash
-python -m playconsole
+python -m playconsole.launch_chrome        # opens Chrome on :9222, dedicated profile
 ```
+
+Chrome asks **"Allow remote debugging?"** the first time — click **Allow**. A
+small local relay (`playconsole.cdp_relay`, started automatically) then holds that
+one approved connection, so later runs reuse it and Chrome does **not** prompt
+again until it restarts. Stop the relay with
+`python -m playconsole.cdp_relay --stop`.
 
 ## Use
 
-With `.env` filled (`PLAY_DEVELOPER_ID`, `PLAY_CDP_PORT`, `PLAY_APP_NAME`), the
-whole command is just:
+With `.env` filled (`PLAY_DEVELOPER_ID`, `PLAY_APP_NAME`), the whole command is:
 
 ```bash
 python -m playconsole
 ```
 
-Any value can still be overridden on the command line:
+Overrides on the command line:
 
 ```bash
-python -m playconsole "My Game" --game --paid --language en-GB
+python -m playconsole "My App" --package com.me.app --language en-GB
+python -m playconsole "My App" --form          # use the old nodriver form flow instead
 ```
 
 Prints the **numeric app id** to stdout on success (exit 0). On a missing session
-it exits **2** with `session login required`; on any other failure it exits **1**,
-prints the reason, and writes a screenshot to `screenshots/`.
+it exits **2** with `session login required`; on any other failure it exits **1**
+and prints the reason. If a recent `429`/create means the per-account quota is
+likely still throttled, it refuses **before** touching Chrome and exits **4** with
+the time to wait — nothing is attempted and no app is created. Skip that guard for
+one run with `--force`:
+
+```bash
+python -m playconsole "My App" --force     # only if you know the quota has reset
+```
+
+**About that quota:** `createAppV2` is rate-limited **per Google account on
+Google's servers** (`HTTP 429`, `RESOURCE_EXHAUSTED`) — the identical limit the
+Play Console *web UI* enforces, so if the console also refuses to create an app,
+that is the same account-level throttle, not a broken tool or account. It restores
+on its own (minutes to a few hours). No client can raise it; the guard only keeps
+you from wasting attempts, since each attempt refreshes Google's window. Tune it
+with `PLAY_QUOTA_COOLDOWN`, `PLAY_QUOTA_COOLDOWN_MAX`, `PLAY_CREATE_MIN_INTERVAL`.
 
 From Python:
 
 ```python
-import nodriver as uc
-from playconsole import load_config, create_app
+import asyncio
+from playconsole import load_config
+from playconsole.create_direct import create_app_direct
 
 cfg = load_config()
-app_id = uc.loop().run_until_complete(create_app(cfg, app_name="My New App"))
+app_id = asyncio.run(create_app_direct(cfg, app_name="My New App",
+                                       package="com.me.app"))
 ```
 
 ## Handoff — where your REST automation takes over
@@ -141,14 +143,34 @@ touches it.
 
 ## Maintenance
 
-The create form is an Angular/Material app with no stable element ids. The flow
-is driven by visible **label/button text** wherever possible; the app-name field
-uses an ordered `_APP_NAME_SELECTORS` list (specific `aria-label`/`formcontrolname`
-before the bare `input[type=text]`, which also matches the console's top-bar
-search box), **polled** until it renders. Both are at the top of
-[`create_app.py`](playconsole/create_app.py). If Google changes the form, a step
-fails **loudly** with a screenshot in `screenshots/` — attach to a **visible**
-Chrome (so you can watch), inspect the element, and update that one place.
+Creating an app is **three** first-party calls (all captured from a real create),
+in order, on `playconsoleapps-pa.clients6.google.com/v1/developers/<devId>`:
+
+1. `:createAppV2` (POST) — the app record. Body, for App + Free + all declarations:
+   ```json
+   {"1":{"1":"<devId>"},"2":"<name>","3":"<lang>",
+    "4":1,"5":false,"6":true,"7":true,"9":{"1":true},"11":"<package>"}
+   ```
+   Response: `{"1":{"1":{"1":"<devId>"},"2":{"1":"<newAppId>"}}}`.
+2. `/apps/<id>/appSigning:autoEnrollNewApp` (POST) — enrols **Play App Signing**.
+   Body echoes the create response: `{"1":{"1":{"1":"<devId>"},"2":{"1":"<id>"}}}`.
+3. `/apps/<id>/appIntegrityProtectionConfig` (POST, body `{"3":{"1":true}}`) —
+   enables **Play Integrity**. This one is a PATCH tunnelled over POST: it needs the
+   query params `&$httpMethod=PATCH&updateMask.paths=license_check`, without which the
+   server misroutes the body (`400 media_request_info.request_id`).
+
+Skipping 2 or 3 leaves the app created but with those sections unconfigured, so the
+tool runs all three and fails loudly (naming the created id) if any step errors.
+
+If Google changes any of this, re-capture with `python -m playconsole.capture`: it
+records the real create traffic from your own Chrome (cookies/auth redacted) to
+`secrets/captures/`, and you update the JS in
+[`create_direct.py`](playconsole/create_direct.py). That capture is also how you'd
+add Game/Paid or new declaration fields.
+
+The old form flow (`--form`) still lives in
+[`create_app.py`](playconsole/create_app.py) with its label/selector map, as a
+fallback if the direct call ever stops working.
 
 ## Tests
 
@@ -157,10 +179,11 @@ python -m pytest tests/test_create_app.py     # unit: pure logic, no browser
 python tests/verify_smoke.py                  # E2E: real Chrome vs a mock form
 ```
 
-- **Unit** — app-id parsing, config precedence/validation, `_port_open`,
+- **Unit** — app-id parsing, config precedence/validation, `createAppV2` body
+  shape, the Game/Paid refusal, CDP `/json/version` probing and
   `DevToolsActivePort` discovery. No browser, no network.
 - **E2E smoke** — spins up its own throwaway headless Chrome and a local mock
-  form the same shape as the create page, then runs the **real** helpers
+  form the same shape as the create page, then runs the **real** form helpers
   (find-field, trusted clicks, checkbox toggling, app-id parse, screenshot). No
   Google, no login, no real app. Prints `VERIFIED …` or fails with the reason.
 
