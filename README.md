@@ -187,8 +187,8 @@ python tests/verify_smoke.py                  # E2E: real Chrome vs a mock form
   (find-field, trusted clicks, checkbox toggling, app-id parse, screenshot). No
   Google, no login, no real app. Prints `VERIFIED …` or fails with the reason.
 
-**Tested:** unit + E2E executed on macOS; the Windows code paths (Chrome
-discovery, detached launch) are audited but not executed here — run
+**Tested:** unit + E2E executed on macOS; the Windows code path (the default
+Chrome `DevToolsActivePort` location) is audited but not executed here — run
 `python tests\verify_smoke.py` on Windows for execution proof there. The live
 Google-form selectors are confirmed by your first real run (fails loud if one
 differs).

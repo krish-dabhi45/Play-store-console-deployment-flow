@@ -34,7 +34,6 @@ def test_as_bool():
 def test_developer_id_validation():
     ok = Config(developer_id="8647477073925347484")
     assert ok.developer_id == "8647477073925347484"
-    assert ok.headless is True
     for bad in ("", "not-a-number", "12ab34"):
         try:
             Config(developer_id=bad)
@@ -43,14 +42,14 @@ def test_developer_id_validation():
         raise AssertionError(f"{bad!r} should have been rejected")
 
 
-def test_attach_mode():
-    assert Config(developer_id="1").attach_mode is False
+def test_cdp_config():
     cfg = Config(developer_id="1", cdp_port=9222)
-    assert cfg.attach_mode is True
-    assert cfg.cdp_host == "127.0.0.1"
-    assert cfg.cdp_autolaunch is False   # off by default: never surprise-spawn a window
+    assert cfg.cdp_host == "127.0.0.1"   # Chrome binds the debug port here
     # pydantic coerces the string form the env/.env delivers
     assert Config(developer_id="1", cdp_port="9222").cdp_port == 9222
+    # attach-only: there is no launch/headless/autolaunch knob to spawn a window
+    for gone in ("cdp_autolaunch", "headless", "launch_timeout", "attach_mode"):
+        assert not hasattr(cfg, gone), f"{gone} should not exist (attach-only tool)"
 
 
 def test_json_version_closed_port():
@@ -179,14 +178,14 @@ def test_direct_refuses_game_and_paid():
 def test_env_overrides_file(tmp_path=None):
     # a real env var wins over .env; here .env is absent so env is the only source
     os.environ["PLAY_DEVELOPER_ID"] = "123456789012345678"
-    os.environ["PLAY_HEADLESS"] = "0"
+    os.environ["PLAY_CDP_HOST"] = "10.0.0.5"
     try:
         cfg = load_config(env_path="/nonexistent/.env")
         assert cfg.developer_id == "123456789012345678"
-        assert cfg.headless is False
+        assert cfg.cdp_host == "10.0.0.5"
     finally:
         del os.environ["PLAY_DEVELOPER_ID"]
-        del os.environ["PLAY_HEADLESS"]
+        del os.environ["PLAY_CDP_HOST"]
 
 
 def test_cooldown_pure_logic():

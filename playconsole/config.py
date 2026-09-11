@@ -22,12 +22,11 @@ class Config(BaseModel):
     developer_id: str                       # the 19-digit id in the console URL:
                                             # play.google.com/console/u/0/developers/<THIS>/…
 
-    # --- attach to an already-running Chrome over CDP (preferred) ---
-    # Set PLAY_CDP_PORT to attach to a Chrome you started with
-    # --remote-debugging-port=<port> and signed in once. When set, nodriver does
-    # NOT launch its own browser — it drives your running, logged-in session, and
-    # never closes it. When unset, create_app launches its own dedicated profile
-    # (the fields below).
+    # --- attach to a Chrome that is ALREADY exposing a CDP debug port ---
+    # This tool NEVER launches a browser. It looks for a debug port; if there is
+    # none it stops with a message. Set PLAY_CDP_PORT to the port your Chrome was
+    # started on with --remote-debugging-port; the port is also auto-discovered
+    # from Chrome's DevToolsActivePort file (chrome_profile_dir + default Chrome).
     cdp_host: str = "127.0.0.1"
     cdp_port: int | None = None
     # If nothing is listening on cdp_port: OFF (default) → fail with clear
@@ -66,11 +65,6 @@ class Config(BaseModel):
     service_account_json: str = ""          # path to the service-account key; the
                                             # create step does not touch it — see README
 
-    @property
-    def attach_mode(self) -> bool:
-        """True when we attach to a running Chrome over CDP instead of launching."""
-        return self.cdp_port is not None
-
     @field_validator("developer_id")
     @classmethod
     def _numeric(cls, v: str) -> str:
@@ -105,7 +99,6 @@ def load_config(env_path: str = ".env") -> Config:
         "approve_timeout": pick("PLAY_APPROVE_TIMEOUT"),
         "relay_port": pick("PLAY_RELAY_PORT"),
         "chrome_profile_dir": pick("PLAY_CHROME_PROFILE_DIR"),
-        "headless": _as_bool(pick("PLAY_HEADLESS"), True),
         "default_language": pick("PLAY_LANGUAGE"),
         "element_timeout": pick("PLAY_ELEMENT_TIMEOUT"),
         "create_timeout": pick("PLAY_CREATE_TIMEOUT"),

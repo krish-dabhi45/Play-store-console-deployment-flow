@@ -10,19 +10,20 @@ hash and cannot be minted by an HTTP client no matter how correct the cookies +
 SAPISIDHASH are — authentication answers "who are you", the token answers "was
 this a real browser". So THIS step must run inside a real Chrome engine.
 
-We drive Chrome with nodriver (real Chrome over CDP, no webdriver fingerprints)
-attached to a dedicated, already-signed-in profile. Headless by default: no
-visible window, but the browser engine still runs, which is what mints the token.
+ATTACH-ONLY: this never launches a browser. It attaches over CDP (nodriver, no
+webdriver fingerprint) to a Chrome YOU already started with --remote-debugging-
+port and signed in, and drives the create there. If no debug port is found it
+stops with a message. The browser engine (yours) is what mints the token.
 
 Everything AFTER create (bundle upload, listing, rollout) stays on the
 service-account androidpublisher REST API — see README, "Handoff".
 """
 from __future__ import annotations
 
-import asyncio
 import json
 import re
 import time
+import urllib.request
 from pathlib import Path
 
 from .cdp import ensure_relay
@@ -36,8 +37,9 @@ _LOGIN_HOST = "accounts.google.com"
 # The ONE maintenance point. Play Console is an Angular/Material app with no
 # stable element ids, so the flow is driven by visible label/button TEXT (stable
 # across releases) wherever possible, and by these selectors otherwise. If a step
-# fails, re-run with PLAY_HEADLESS=0, inspect the create form, update this.
-# ponytail: selectors track the live Play Console DOM — the known upgrade point.
+# fails, attach to a VISIBLE Chrome (so you can watch), inspect the create form,
+# and update this. ponytail: selectors track the live Play Console DOM — the
+# known upgrade point.
 #
 # App-name field: tried most-specific first. The bare input[type=text] is LAST
 # because the console shell has a top-bar search box that also matches it — the
@@ -59,18 +61,17 @@ async def create_app(cfg: Config, *, app_name: str, language: str | None = None,
                      is_game: bool = False, is_free: bool = True) -> str:
     """Create the app record and return its numeric Play Console app id.
 
-    Requires a browser that is ALREADY signed in to the Play Console (attach to a
-    debug-port Chrome you logged into, or a launch-mode profile you logged into
-    once). This does NOT automate login — if no session is present it raises
-    SessionExpired("session login required"). Does NOT set the package name (on
-    Play it binds on first bundle upload). Raises PlayConsoleError (with a
-    screenshot) on any other browser-step failure.
+    ATTACH-ONLY: this never launches a browser. It attaches to a Chrome already
+    exposing a CDP debug port and drives the create there. If no debug port is
+    found it raises PlayConsoleError telling you to start one. Requires that Chrome
+    to be signed in to the Play Console (else SessionExpired). Does NOT set the
+    package name (on Play it binds on first bundle upload). Raises PlayConsoleError
+    (with a screenshot) on any other browser-step failure.
     """
     import nodriver as uc  # lazy: pure helpers + REST-only users need no browser dep
 
     if not app_name or not app_name.strip():
         raise PlayConsoleError("app_name is required")
-    language = language or cfg.default_language
     url = _CREATE_URL.format(dev_id=cfg.developer_id)
 
     if cfg.attach_mode:
@@ -89,7 +90,7 @@ async def create_app(cfg: Config, *, app_name: str, language: str | None = None,
 
     tab = None
     try:
-        tab = await browser.get(url, new_tab=cfg.attach_mode)
+        tab = await browser.get(url, new_tab=True)
         await _guard_signed_in(tab, cfg)
         return await _fill_and_submit(
             tab, cfg, app_name=app_name.strip(), is_game=is_game, is_free=is_free)
@@ -105,13 +106,22 @@ async def create_app(cfg: Config, *, app_name: str, language: str | None = None,
 
 
 async def _guard_signed_in(tab, cfg: Config) -> None:
-    url = await tab.evaluate("location.href", return_by_value=True) or ""
-    if _LOGIN_HOST in url:
-        where = (f"the Chrome on {cfg.cdp_host}:{cfg.cdp_port}" if cfg.attach_mode
-                 else f"the profile at {cfg.chrome_profile_dir!r}")
-        raise SessionExpired(
-            f"session login required — {where} is not signed in to the Play "
-            f"Console. Sign in at {_CONSOLE_URL} in that browser, then re-run.")
+    # A not-signed-in Chrome bounces create-new-app to the Google login. Reading
+    # the URL once can catch it mid-redirect (or too early), so poll until it
+    # settles: land on the login host → not signed in; a stable non-login URL →
+    # proceed (the fill step still errors loudly if it is not the create form).
+    prev = None
+    for _ in range(20):                              # ~6s max
+        url = await tab.evaluate("location.href", return_by_value=True) or ""
+        if _LOGIN_HOST in url:
+            raise SessionExpired(
+                f"session login required — the debug Chrome on {cfg.cdp_host} is "
+                f"not signed in to the Play Console. Sign in at {_CONSOLE_URL} in "
+                f"that browser, then re-run.")
+        if url and url == prev:
+            return
+        prev = url
+        await tab.sleep(0.3)
 
 
 async def _fill_and_submit(tab, cfg: Config, *, app_name: str, is_game: bool,

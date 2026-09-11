@@ -31,7 +31,27 @@ from playconsole.create_app import (  # noqa: E402
     _check_all_declarations, _click_label, _find_app_name_input, _screenshot,
     _trusted_click, _wait_for_app_id,
 )
-from playconsole.launch_chrome import find_chrome  # noqa: E402
+
+
+def find_chrome() -> str:
+    """Chrome binary for the TEST's own throwaway headless browser only. The tool
+    itself never launches Chrome; this lives here so the package contains no
+    launcher. $CHROME_BINARY overrides auto-detect."""
+    import shutil
+    override = os.environ.get("CHROME_BINARY")
+    if override and Path(override).exists():
+        return override
+    if sys.platform == "darwin":
+        cands = ["/Applications/Google Chrome.app/Contents/MacOS/Google Chrome"]
+    elif sys.platform.startswith("win"):
+        pf = os.environ.get("PROGRAMFILES", r"C:\Program Files")
+        cands = [rf"{pf}\Google\Chrome\Application\chrome.exe"]
+    else:
+        cands = [p for n in ("google-chrome", "chromium") if (p := shutil.which(n))]
+    for c in cands:
+        if Path(c).exists():
+            return c
+    raise FileNotFoundError("Chrome not found; set CHROME_BINARY")
 
 FORM = b"""<!doctype html><html><body>
 <input aria-label="App name">
