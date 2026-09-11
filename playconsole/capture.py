@@ -8,38 +8,43 @@ leafblower call — URL, method, headers, body, status, response body. You click
 "Create app" yourself; the capture stops ~5s after a tab reaches /app/<id>/ (or on
 Ctrl+C) and writes secrets/captures/create_app_<ts>.json.
 
-Cookie / Authorization / Set-Cookie values are replaced by <redacted len=N>, so the
-file shows WHICH headers are sent without containing your session. Your other tabs
-are never attached, and no tab or window is opened, closed, or changed.
+Cookie / Authorization / Set-Cookie values — including the Authorization that
+Play Console puts inside the URL's $httpHeaders parameter — are replaced by
+<redacted len=N>, so the file shows WHICH headers are sent without containing your
+session. Your other tabs are never attached, and no tab or window is opened,
+closed, or changed.
 """
 from __future__ import annotations
 
 import argparse
 import asyncio
-import itertools
 import json
+import re
 import sys
 import time
-import urllib.request
 from pathlib import Path
 
-import websockets
-
+from .cdp import Cdp, CdpError
 from .config import Config, load_config
-from .create_app import _APP_ID_IN_URL, _discover_cdp_endpoints, _port_open
 
+_APP_ID_IN_URL = re.compile(r"/app/(\d+)/")
 _CONSOLE_PREFIX = "https://play.google.com/console"
 _REDACT_HEADERS = {"cookie", "authorization", "set-cookie", "x-goog-authuser-token"}
+_URL_AUTH = re.compile(r"(Authorization(?::|%3A))(.*?)(?=%0A|\n|&|$)", re.I)
 _MAX_BODY = 400_000
 _GRACE_AFTER_CREATE = 5.0
 
+CaptureError = CdpError
 
-class CaptureError(RuntimeError):
-    pass
+
+def _redact_url(url: str) -> str:
+    return _URL_AUTH.sub(lambda m: f"{m.group(1)}<redacted>", url)
 
 
 def _redact(headers: dict | None) -> dict:
-    return {k: (f"<redacted len={len(str(v))}>" if k.lower() in _REDACT_HEADERS else v)
+    # :path (HTTP/2 wire headers) repeats the URL, so URL auth is scrubbed too.
+    return {k: (f"<redacted len={len(str(v))}>" if k.lower() in _REDACT_HEADERS
+                else _redact_url(v) if isinstance(v, str) else v)
             for k, v in (headers or {}).items()}
 
 
@@ -47,74 +52,8 @@ def _interesting(method: str, url: str) -> bool:
     return "leafblower" in url or method not in ("GET", "OPTIONS", "HEAD")
 
 
-def browser_ws_url(cfg: Config) -> str:
-    """The browser-level CDP WebSocket: from /json/version when the port serves it
-    (--remote-debugging-port), else from DevToolsActivePort line 2 (the
-    chrome://inspect toggle, which serves the WebSocket only)."""
-    candidates = [(cfg.cdp_port, None)] if cfg.cdp_port else []
-    candidates += _discover_cdp_endpoints(cfg)
-    for port, path in candidates:
-        try:
-            with urllib.request.urlopen(
-                    f"http://{cfg.cdp_host}:{port}/json/version", timeout=1) as r:
-                return json.loads(r.read())["webSocketDebuggerUrl"]
-        except (OSError, ValueError, KeyError):
-            pass
-        if path and _port_open(cfg.cdp_host, port):
-            return f"ws://{cfg.cdp_host}:{port}{path}"
-    raise CaptureError(
-        "no Chrome with remote debugging found (checked PLAY_CDP_PORT and "
-        "DevToolsActivePort files). Enable chrome://inspect/#remote-debugging in "
-        "your Chrome, then re-run.")
-
-
-class _Cdp:
-    """Minimal CDP client over one socket; flat sessions via sessionId."""
-
-    def __init__(self, ws):
-        self.ws = ws
-        self._ids = itertools.count(1)
-        self._pending: dict[int, asyncio.Future] = {}
-        self.on_event = None
-
-    async def send(self, method: str, params: dict | None = None,
-                   session: str | None = None, timeout: float = 15.0) -> dict:
-        mid = next(self._ids)
-        msg = {"id": mid, "method": method, "params": params or {}}
-        if session:
-            msg["sessionId"] = session
-        fut = asyncio.get_running_loop().create_future()
-        self._pending[mid] = fut
-        try:
-            await self.ws.send(json.dumps(msg))
-        except websockets.ConnectionClosed as e:
-            raise CaptureError(f"Chrome closed the debugging connection ({e})") from e
-        res = await asyncio.wait_for(fut, timeout)
-        if "error" in res:
-            raise CaptureError(f"{method}: {res['error'].get('message')}")
-        return res.get("result", {})
-
-    async def listen(self):
-        reason = "Chrome closed the debugging connection"
-        try:
-            async for raw in self.ws:
-                msg = json.loads(raw)
-                if "id" in msg:
-                    fut = self._pending.pop(msg["id"], None)
-                    if fut and not fut.done():
-                        fut.set_result(msg)
-                elif self.on_event:
-                    self.on_event(msg)
-        except websockets.ConnectionClosed as e:
-            reason = f"{reason} ({e})"
-        finally:
-            for fut in self._pending.values():
-                if not fut.done():
-                    fut.set_exception(CaptureError(reason))
-
-
 class Recorder:
-    def __init__(self, cdp: _Cdp):
+    def __init__(self, cdp: Cdp):
         self.cdp = cdp
         self.entries: dict[str, dict] = {}
         self.order: list[str] = []
@@ -187,14 +126,15 @@ class Recorder:
             if key not in self.entries:
                 self.order.append(key)
             self.entries[key] = {
-                "t": round(time.time(), 3), "method": req["method"], "url": req["url"],
+                "t": round(time.time(), 3), "method": req["method"],
+                "url": _redact_url(req["url"]),
                 "request_headers": _redact(req.get("headers")),
                 "post_data": req.get("postData"),
                 "has_post_data": req.get("hasPostData", False),
                 "initiator": p.get("initiator", {}).get("type"),
                 "resource_type": p.get("type"),
             }
-            print(f"  {req['method']:6} {req['url'][:140]}", flush=True)
+            print(f"  {req['method']:6} {req['url'].split('?')[0][:140]}", flush=True)
             if req.get("hasPostData") and not req.get("postData"):
                 self._spawn(self._fetch_post_data(sid, p["requestId"], key))
         elif method == "Network.requestWillBeSentExtraInfo":
@@ -240,25 +180,8 @@ class Recorder:
             await asyncio.wait(set(self._tasks), timeout=10)
 
 
-async def _connect(url: str, approve_timeout: float):
-    print(f"Connecting to your Chrome ({url.split('/devtools')[0]}). If Chrome shows "
-          f"'Allow remote debugging?', click Allow (waiting up to "
-          f"{approve_timeout:.0f}s).", file=sys.stderr, flush=True)
-    try:
-        return await websockets.connect(url, open_timeout=approve_timeout,
-                                        max_size=2**28, ping_interval=None)
-    except TimeoutError as e:
-        raise CaptureError(
-            f"Chrome did not accept the debugging connection within "
-            f"{approve_timeout:.0f}s — click Allow on its prompt, or raise "
-            f"PLAY_APPROVE_TIMEOUT.") from e
-
-
 async def run(cfg: Config, out_dir: Path, max_minutes: float) -> Path:
-    url = browser_ws_url(cfg)
-    ws = await _connect(url, cfg.approve_timeout)
-    cdp = _Cdp(ws)
-    listener = asyncio.create_task(cdp.listen())
+    cdp = await Cdp.connect(cfg)
     rec = Recorder(cdp)
     cdp.on_event = rec.on_event
     try:
@@ -274,25 +197,24 @@ async def run(cfg: Config, out_dir: Path, max_minutes: float) -> Path:
               f"'Create app'. Ctrl+C to stop early.\n", flush=True)
 
         deadline = time.monotonic() + max_minutes * 60
-        while time.monotonic() < deadline and not listener.done():
+        while time.monotonic() < deadline and not cdp.closed:
             if rec.created_at and time.monotonic() - rec.created_at >= _GRACE_AFTER_CREATE:
                 break
             await asyncio.sleep(0.25)
-        if listener.done():
+        if cdp.closed:
             print("Chrome closed the debugging connection; saving what was recorded.",
                   file=sys.stderr)
     except (KeyboardInterrupt, asyncio.CancelledError):
         print("\nStopped; saving.", file=sys.stderr)
     finally:
-        if not listener.done():
+        if not cdp.closed:
             await rec.drain()
             for sid in list(rec.sessions):
                 try:
                     await cdp.send("Target.detachFromTarget", {"sessionId": sid}, timeout=3)
                 except (CaptureError, asyncio.TimeoutError):
                     pass
-        listener.cancel()
-        await ws.close()
+        await cdp.close()
 
     out_dir.mkdir(parents=True, exist_ok=True)
     path = out_dir / f"create_app_{int(time.time())}.json"

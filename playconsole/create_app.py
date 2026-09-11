@@ -21,14 +21,11 @@ from __future__ import annotations
 
 import asyncio
 import json
-import os
 import re
-import socket
-import sys
 import time
-import urllib.request
 from pathlib import Path
 
+from .cdp import ensure_relay
 from .config import Config
 
 _APP_ID_IN_URL = re.compile(r"/app/(\d+)/")
@@ -52,12 +49,7 @@ _APP_NAME_SELECTORS = (
 )
 
 
-class PlayConsoleError(RuntimeError):
-    pass
-
-
-class SessionExpired(PlayConsoleError):
-    """The profile is not signed in to Google — a human login is required."""
+from .create_direct import PlayConsoleError, SessionExpired  # shared exception types
 
 
 _CONSOLE_URL = "https://play.google.com/console"
@@ -82,16 +74,12 @@ async def create_app(cfg: Config, *, app_name: str, language: str | None = None,
     url = _CREATE_URL.format(dev_id=cfg.developer_id)
 
     if cfg.attach_mode:
-        # Attach to a debug-port Chrome: the configured port, else one discovered
-        # via DevToolsActivePort, else (only if autolaunch) a spawned dedicated
-        # one. We open a NEW tab and, on exit, close only that tab — never the
-        # browser we attached to.
-        port, ws_url = await _resolve_cdp(cfg)
-        if ws_url:
-            browser = await _attach_ws(uc, cfg.cdp_host, port, ws_url,
-                                       cfg.approve_timeout)
-        else:
-            browser = await uc.start(host=cfg.cdp_host, port=port)
+        # Attach through the local relay (cdp_relay.py), which holds the one
+        # approved Chrome connection and serves /json/version, so nodriver attaches
+        # unchanged and Chrome asks "Allow remote debugging?" only when the relay
+        # starts. We open a NEW tab and, on exit, close only that tab.
+        await asyncio.to_thread(ensure_relay, cfg)
+        browser = await uc.start(host="127.0.0.1", port=cfg.relay_port)
     else:
         profile = Path(cfg.chrome_profile_dir).expanduser()
         profile.mkdir(parents=True, exist_ok=True)
@@ -114,126 +102,6 @@ async def create_app(cfg: Config, *, app_name: str, language: str | None = None,
                     pass  # leaving a tab open is never worth crashing the caller
         else:
             browser.stop()
-
-
-def _port_open(host: str, port: int, timeout: float = 0.5) -> bool:
-    try:
-        with socket.create_connection((host, port), timeout=timeout):
-            return True
-    except OSError:
-        return False
-
-
-def _cdp_reachable(host: str, port: int, timeout: float = 0.5) -> bool:
-    # True only if the port serves GET /json/version, which uc.start() needs.
-    # Chrome's chrome://inspect remote-debugging toggle accepts TCP but 404s every
-    # /json/* endpoint — that Chrome is attached via _attach_ws instead.
-    try:
-        with urllib.request.urlopen(f"http://{host}:{port}/json/version",
-                                    timeout=timeout) as r:
-            return r.status == 200
-    except (OSError, ValueError):
-        return False
-
-
-def _default_chrome_user_data_dir() -> Path | None:
-    """The OS-default Chrome user-data-dir, where DevToolsActivePort is written
-    when your everyday Chrome has remote debugging on."""
-    home = Path.home()
-    if sys.platform == "darwin":
-        return home / "Library" / "Application Support" / "Google" / "Chrome"
-    if sys.platform.startswith("win"):
-        local = os.environ.get("LOCALAPPDATA")
-        return Path(local) / "Google" / "Chrome" / "User Data" if local else None
-    return home / ".config" / "google-chrome"
-
-
-def _discover_cdp_endpoints(cfg: Config) -> list[tuple[int, str]]:
-    """(port, browser ws path) pairs from DevToolsActivePort files — Chrome writes
-    the port on line 1 and /devtools/browser/<id> on line 2 whenever remote
-    debugging is on (--remote-debugging-port or the chrome://inspect toggle). We
-    check our dedicated profile and the OS-default Chrome profile."""
-    found: list[tuple[int, str]] = []
-    for d in (Path(cfg.chrome_profile_dir).expanduser(), _default_chrome_user_data_dir()):
-        if not d:
-            continue
-        try:
-            lines = (d / "DevToolsActivePort").read_text().splitlines()
-            port, path = int(lines[0].strip()), lines[1].strip()
-        except (OSError, ValueError, IndexError):
-            continue
-        if port not in (p for p, _ in found):
-            found.append((port, path))
-    return found
-
-
-async def _attach_ws(uc, host: str, port: int, ws_url: str, approve_timeout: float):
-    """Attach nodriver straight to a browser WebSocket, skipping the GET
-    /json/version lookup uc.start() does — the chrome://inspect toggle serves only
-    the WebSocket. This mirrors uc.start()'s connect-existing path after that
-    lookup; nodriver 0.50 routes every tab over this one socket (flatten sessions).
-
-    The toggle holds every handshake until you click Allow on Chrome's "Allow
-    remote debugging?" prompt, so we open the socket ourselves with
-    approve_timeout — nodriver's own aopen() uses websockets' 10s default, too
-    short for a human click. attach() then sees an open socket and reuses it."""
-    import websockets
-    from nodriver.core.connection import MAX_SIZE, PING_TIMEOUT
-
-    browser = uc.Browser(uc.Config(host=host, port=port))
-    browser.websocket_url = ws_url
-    print(f"Attaching to your Chrome on port {port} — click Allow on Chrome's "
-          f"'Allow remote debugging?' prompt (waiting up to {approve_timeout:.0f}s).",
-          file=sys.stderr, flush=True)
-    try:
-        browser.socket = await websockets.connect(
-            ws_url, open_timeout=approve_timeout, ping_timeout=PING_TIMEOUT,
-            max_size=MAX_SIZE)
-    except TimeoutError as e:
-        raise PlayConsoleError(
-            f"Chrome did not accept the debugging connection within "
-            f"{approve_timeout:.0f}s — click Allow on its 'Allow remote debugging?' "
-            f"prompt (raise PLAY_APPROVE_TIMEOUT for more time).") from e
-    browser._listener_task = asyncio.create_task(browser._listener())
-    uc.util.get_registered_instances().add(browser)
-    await browser.attach()
-    await browser.update_targets()
-    return browser
-
-
-async def _resolve_cdp(cfg: Config) -> tuple[int, str | None]:
-    """Return (port, ws_url) to attach to. ws_url is None when the port serves
-    /json/version (uc.start can attach normally); it is the browser WebSocket from
-    DevToolsActivePort when it does not (the chrome://inspect toggle). Order: the
-    configured port, then discovered Chromes, then — only when PLAY_CDP_AUTOLAUNCH
-    is set — a freshly spawned dedicated Chrome."""
-    if cfg.cdp_port and _cdp_reachable(cfg.cdp_host, cfg.cdp_port):
-        return cfg.cdp_port, None
-    for port, path in _discover_cdp_endpoints(cfg):
-        if _cdp_reachable(cfg.cdp_host, port):
-            return port, None
-        if _port_open(cfg.cdp_host, port):
-            return port, f"ws://{cfg.cdp_host}:{port}{path}"
-    if not cfg.cdp_autolaunch:
-        raise PlayConsoleError(
-            f"no Chrome is exposing CDP (checked port {cfg.cdp_port} and any "
-            f"DevToolsActivePort files). This script never opens your everyday "
-            f"Chrome for you. Do ONE of:\n"
-            f"  1. enable chrome://inspect/#remote-debugging on your Chrome;\n"
-            f"  2. python -m playconsole.launch_chrome  (own terminal), sign in, "
-            f"leave it open;\n"
-            f"  3. set PLAY_CDP_AUTOLAUNCH=1 to spawn a dedicated Chrome window.")
-    from .launch_chrome import launch
-    port = cfg.cdp_port or 9222
-    launch(port, cfg.chrome_profile_dir)              # detached; returns at once
-    deadline = time.monotonic() + cfg.launch_timeout
-    while not _cdp_reachable(cfg.cdp_host, port):
-        if time.monotonic() > deadline:
-            raise PlayConsoleError(
-                f"launched a debug Chrome but CDP port {port} did not open within "
-                f"{cfg.launch_timeout:.0f}s")
-        await asyncio.sleep(0.5)
-    return port, None
 
 
 async def _guard_signed_in(tab, cfg: Config) -> None:
