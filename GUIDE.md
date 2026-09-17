@@ -99,9 +99,10 @@ print(app_id)
 
 `create_app` returns the console **numeric app id**. Creating the shell does
 **not** set the package name; on Play the `packageName` binds when the **first
-bundle is uploaded**. So your existing `androidpublisher` (service-account)
-automation takes over from here: upload the first AAB, which binds the package,
-then every `edits.*` call works.
+bundle is uploaded**. The `deploy/` pipeline in this repo takes over from here
+(service-account `androidpublisher` REST): it uploads the first AAB — which binds
+the package — then writes the listing, images, release track and Data Safety.
+See the **Deploy pipeline** section of [README.md](README.md).
 
 ---
 

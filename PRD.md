@@ -27,7 +27,8 @@ executor **dry-runs then commits** that contract to Google Play; any data error
 **halts safely** and is turned into a **permanent code fix + test** offline.
 
 ### 1.3 In scope
-- Manufacturing store metadata + Data Safety declaration from a short input, via LLM.
+- Manufacturing store listing prose via LLM, plus a Data Safety CSV rendered
+  deterministically from the input's data facts (no LLM in that path).
 - A typed `DeploymentSpec` contract with full validation.
 - A deterministic Play executor: read remote state → plan → **validate (dry run)** →
   commit → Data Safety POST, with idempotent re-entry.
@@ -78,7 +79,7 @@ comes out, who owns it (LLM / deterministic code / human), and the failure behav
 |---|---|---|---|---|---|---|
 | **P0** | Precondition | `package_name` | probe that the app shell exists (`get_state` / `edits.insert`) | confirmed package | deterministic | `NOT_FOUND` → instruct user to run `playconsole` create first |
 | **P1** | Intake | brief + details (see §9.1) | normalize + validate human input into a typed `Intake` | `Intake` object | deterministic | halt: missing/invalid required input |
-| **P2** | Manufacture | `Intake` | LLM (Instructor) writes listing prose + MAPS data-safety from facts | draft `DeploymentSpec` | **LLM** | Instructor re-prompts on schema error; else `ManufactureError` |
+| **P2** | Manufacture | `Intake` | LLM writes listing prose; data-safety CSV rendered deterministically from facts | draft `DeploymentSpec` | **LLM** | the repair loop re-prompts on a validation error; else `ManufactureError` |
 | **P3** | Validate | draft `DeploymentSpec` | schema + structural + policy checks, all local | validated `DeploymentSpec` | deterministic | `ValidationHalt` (named codes) — **no store call** |
 | **P4** | Aggregate | validated spec | persist as single source of truth (`spec.json`, `spec_hash` → `run_id`) | run record | deterministic | — |
 | **P5** | Plan | spec + remote state | read remote (`get_state`), diff → ordered `Ops` | `Plan` | deterministic | — |
@@ -178,13 +179,15 @@ string, no nested objects. Template + column spec: Play Console Help Center answ
 - `google-api-python-client` — the androidpublisher client (edits + applications).
 - `google-auth` — service-account OAuth2 credentials.
 - `pydantic` ≥ 2 — the `DeploymentSpec` typed contract + validation.
-- `instructor` — LLM output conforms to the Pydantic schema; auto-repairs on
-  `ValidationError` by re-prompting with the exact error.
+- `httpx` — the transport for the vendored NVIDIA NIM client (`deploy/llm.py`).
+  The generate→validate→repair loop that keeps LLM output schema-valid is vendored
+  in `deploy/listing_text.py`; no external LLM-framework dependency.
 - `tenacity` — deterministic retry/backoff for transient store errors.
-- **LLM provider:** the existing NVIDIA NIM client used by the ASC pipeline
-  (`nvidia_*` config). Do NOT introduce a new provider.
+- **LLM provider:** NVIDIA NIM (`NVIDIA_*` config). The client is vendored in
+  `deploy/llm.py` so this flow is self-contained — it imports no other repo. Do NOT
+  introduce a new provider.
 - `nodriver` — used only by the existing `playconsole` create step (already present).
-- **Store:** SQLite (reuse the `asc_jobs.db` pattern) for run state + ledger.
+- **Store:** SQLite, for run state + ledger.
 
 No other runtime dependencies. `pytest` for tests only.
 
@@ -199,7 +202,9 @@ Play-store-console-deployment-flow/
     __init__.py
     config.py                  # env-driven config (mirror playconsole/config.py style)
     spec.py                    # DeploymentSpec + all Pydantic models + constraints
-    manufacture.py             # LLM (Instructor) fills a DeploymentSpec from input
+    manufacture.py             # LLM repair loop fills a DeploymentSpec from input
+    llm.py                     # NEW — vendored NVIDIA NIM client (no external LLM framework)
+    listing_text.py            # NEW — parse/scrub, field checks, run_agent repair loop
     validate.py                # local validation layer (schema + rule functions)
     executor/
       __init__.py
@@ -243,7 +248,7 @@ overrides file — mirror `playconsole/config.py`. Pydantic model `DeployConfig`
 | `backoff_cap_s` | `PLAY_BACKOFF_CAP` | float = 60.0 | retry backoff ceiling |
 | `repair_attempts` | `PLAY_REPAIR_ATTEMPTS` | int = 0 | runtime content-repair attempts; **0 = halt-and-harden (default, recommended)** |
 | `require_approval` | `PLAY_REQUIRE_APPROVAL` | bool = true | human gate on irreversible ops |
-| NVIDIA/LLM fields | `NVIDIA_*` | (reuse ASC config) | manufacturing model + key |
+| NVIDIA/LLM fields | `NVIDIA_*`, `LLM_*` | (see `deploy/config.py`) | manufacturing model + key |
 
 Validation: `package_name` matches `^[a-zA-Z][a-zA-Z0-9_]*(\.[a-zA-Z][a-zA-Z0-9_]*)+$`;
 `rollout_fraction` in [0,1]; `target_track` in the allowed set.
@@ -378,7 +383,11 @@ class Intake(BaseModel):
 | `short_description` | brief | ≤ 80 chars **[VERIFY]** | one per locale |
 | `full_description` | brief + category | ≤ 4000 chars **[VERIFY]** | plain text unless HTML allowed **[VERIFY]** |
 | `release_notes` | `changelog` | per-locale string | only if a release is included |
-| `data_safety` (structured) | `data_collection_facts` | schema | **LLM MAPS the human's facts into Google's Data-Safety structure; MUST NOT invent, add, or omit what data is collected/shared** |
+
+**Data Safety is NOT in this table** — it is never an LLM output. The CSV is
+rendered deterministically from `data_collection_facts` by `render_data_safety_csv`
+(§9.5b), one row per fact, verbatim, so the declaration can never invent, add, or
+omit what data is collected/shared.
 
 ### 9.3 What is DERIVED — deterministic copy, no LLM
 `package_name`, `category`, `contact_email`, `privacy_policy_url`, `website`,
@@ -387,27 +396,31 @@ into the `DeploymentSpec`. No generation, no paraphrase.
 
 ### 9.4 The call
 ```python
-def manufacture(cfg, intake: Intake) -> DeploymentSpec:
-    """Instructor + the NVIDIA NIM client force the LLM output to satisfy
-    DeploymentSpec. The prompt carries: (a) brief + category for prose, (b) the exact
-    per-field length constraints so the model self-limits, (c) data_collection_facts
-    to MAP (not invent) into data_safety. On pydantic ValidationError, Instructor
-    re-prompts with the exact error until valid or cfg.manufacture_attempts is hit
-    (then ManufactureError). Output then passes validate_spec() as a second gate."""
+def manufacture(cfg, inp: PlayInput, client=None) -> DeploymentSpec:
+    """The vendored repair loop (listing_text.run_agent) + the NVIDIA NIM client
+    (llm.py) force the LLM output to satisfy the per-locale listing checks. The
+    prompt carries: (a) pitch + category for prose, (b) the exact per-field length
+    limits so the model self-limits. The data-safety CSV is rendered deterministically
+    from data_collection_facts, never written by the LLM. On any validation Finding
+    the loop re-prompts with the exact error until valid or cfg.llm_max_attempts is
+    hit (then ManufactureError). The assembled spec then passes validate_spec() as a
+    second gate."""
 ```
+(`PlayInput` is the implemented name of the §9.1 input contract; `client` is
+injectable so tests drive the loop with a scripted LLM.)
 
-**Hard rule (legal / safety):** the LLM's authority is limited to (1) writing store
-PROSE and (2) MAPPING provided facts into Google's structures. It never invents or
-alters package identity, categorization, contact/URL fields, version codes, or the
-truth of what data the app collects/shares. A Data-Safety declaration that does not
-exactly reflect `data_collection_facts` is a **P3 validation failure**, not
-acceptable output.
+**Hard rule (legal / safety):** the LLM's authority is limited to writing store
+PROSE. It never touches the Data Safety declaration — that CSV is rendered
+deterministically from `data_collection_facts` (§9.5b) — and it never invents or
+alters package identity, categorization, contact/URL fields, or version codes. The
+Data-Safety declaration reflects `data_collection_facts` verbatim by construction,
+because no model is in that path.
 
 ### 9.5 The manufacturing prompt + the Data-Safety CSV renderer
 Two distinct jobs:
 
-**(a) Prose (LLM, via Instructor)** — one call per locale, or one call returning all
-locales, bound to the Pydantic `Listing` schema:
+**(a) Prose (LLM, via the vendored repair loop)** — one call per locale, each
+answer validated against the per-field listing checks before it is accepted:
 ```
 SYSTEM: You write Google Play store listings. Output MUST satisfy the schema.
   Hard limits: title ≤ 30 chars, shortDescription ≤ 80, fullDescription ≤ 4000.
@@ -416,8 +429,9 @@ USER: brief="{intake.brief}" category="{intake.category}" locale="{locale}"
   changelog="{intake.changelog or 'n/a'}"
   Produce: title, short_description, full_description, release_notes (if changelog).
 ```
-Instructor validates against `Listing`; on `ValidationError` it re-prompts with the
-exact violation (e.g. "title is 34/30 chars") and the model self-corrects.
+`run_agent` validates each answer against the listing checks; on any Finding it
+re-prompts with the exact violation (e.g. "title: 34 chars > 30 char limit") and
+the model self-corrects.
 
 **(b) Data-Safety CSV (deterministic renderer, NOT the LLM)** — because it's a legal
 declaration, do NOT let the model free-write it. A pure function maps facts → CSV:
@@ -441,8 +455,9 @@ Three layers, all local, all before any store call:
 2. **Structural** — cross-field rules (e.g. `default_locale` present in `listings`;
    `user_fraction` set iff `status == inProgress`; `version_codes` non-empty when
    `aab_path` is set).
-3. **Content/policy** — reuse the ASC precheck (banned words, required declarations,
-   image dimension checks against Play's documented sizes).
+3. **Content/policy** — the vendored precheck in `deploy/listing_text.py` (banned
+   filler, curse words, LLM-artifact scrub) applied during manufacture, plus
+   `validate.py`'s title policy and PNG/JPEG file checks before any store call.
 
 ```python
 def validate_spec(cfg, spec: DeploymentSpec) -> None:
@@ -601,7 +616,7 @@ Tenacity policy (`retry.py`): `wait_exponential(multiplier=1, max=backoff_cap_s)
 
 ## 13. Run state + error ledger — `deploy/runstate.py`
 
-SQLite (reuse `asc_jobs.db` conventions). DDL:
+SQLite (`deploy/runstate.py`). DDL:
 
 ```sql
 CREATE TABLE IF NOT EXISTS runs (
@@ -733,7 +748,7 @@ the next).
    `runstate.py` idempotency.
 5. `errors.py` + `retry.py` — classification + transient retry + ledger writes.
 6. `harden.py` + `cli harden` — proposals + regression-test convention.
-7. `manufacture.py` (Instructor) — last; the executor must be solid first.
+7. `manufacture.py` + `llm.py` + `listing_text.py` — last; the executor must be solid first.
 8. Wire the existing `playconsole` create step as a precondition check (§22).
 
 ## 22. Assumptions & open items (implementer must resolve, not guess)
@@ -748,8 +763,8 @@ the next).
   memory.
 - **Current policy limits** (title/description lengths, image sizes) — **[VERIFY]**
   against Play policy at implementation time; seed `spec.py` constraints from them.
-- **LLM provider config** — reuse the ASC pipeline's NVIDIA NIM settings; confirm the
-  model id from that config.
+- **LLM provider config** — set `NVIDIA_API_KEY` and `NVIDIA_MODEL` (and optional
+  `NVIDIA_BASE_URL`, `LLM_*`) in this repo's `.env`; the client is `deploy/llm.py`.
 
 ---
 
@@ -772,7 +787,7 @@ the next).
 ```json
 { "package_name": "com.acme.habits", "aab_path": "build/app-release.aab",
   "listings": { "en-US": {
-      "locale":"en-US", "title":"Habits: Offline Streak Tracker",   // 31? -> Instructor trims to ≤30
+      "locale":"en-US", "title":"Habits: Offline Streak Tracker",   // 30 chars, within the ≤30 cap
       "short_description":"Track habits offline. Build streaks. Get gentle reminders.",
       "full_description":"Habits is a fast, private, offline habit tracker… (≤4000)" } },
   "track": { "track":"internal",

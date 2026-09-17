@@ -192,9 +192,22 @@ python -m deploy status --run-id <id>
 python -m deploy harden --run-id <id>             # root-fix proposal + regression test
 ```
 
-Manufacture runs on the ASC pipeline's NVIDIA client + repair loop (`pip install -e
-../Apps-store-connect-deployment-flow`). The LLM writes title, short/full description
-and release notes per locale; everything else is copied from the input file.
+Self-contained: `pip install -r requirements.txt` is all it needs — no other repo
+on the path. The NVIDIA NIM client lives in [`deploy/llm.py`](deploy/llm.py) and the
+generate→validate→repair loop plus the listing checks in
+[`deploy/listing_text.py`](deploy/listing_text.py). Manufacture calls the LLM only
+for per-locale prose — title, short description, full description, release notes —
+held to Play's length limits and title policy and re-prompted on any violation;
+package, contact details, track, version codes, rollout, images and the Data Safety
+CSV are copied verbatim from the input file. Set `NVIDIA_API_KEY` and `NVIDIA_MODEL`
+in `.env` for the LLM calls.
+
+Input file ([`examples/relay-habit-tracker.play.json`](examples/relay-habit-tracker.play.json))
+— the single source of what to deploy: `app` (package_name, default_locale, locales,
+category), `concept` (pitch, features, audience, changelog), `contact` (email,
+website, phone), `urls` (privacy_policy_url), `release` (track, aab_path,
+version_codes, status, user_fraction), `data_safety.collected[]` (the ground-truth
+data facts), `media` (screenshots, icon, feature graphic).
 
 **Console-only — the API has no field for these** (checked against the discovery doc):
 app category, privacy policy URL, content rating (IARC), target audience, ads
