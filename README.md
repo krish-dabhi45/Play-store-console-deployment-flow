@@ -198,3 +198,44 @@ differs).
 The dedicated Chrome profile holds a live Google login — treat `secrets/` as
 credentials (git-ignored here). This automates **your own** developer account
 through the real console UI; it does not forge or bypass attestation.
+
+## Deploy pipeline (`deploy/`) — see PRD.md
+
+Runs **after** the shell exists and its first bundle has bound the package.
+
+One-time auth setup: Google Cloud Console → create a service account → download
+its JSON key to `secrets/` (`chmod 600`). Play Console → Users and permissions →
+invite the SA email with the app permissions your target track needs.
+
+```bash
+python -m deploy manufacture --input examples/relay-habit-tracker.play.json   # -> spec.json
+python -m deploy plan   --spec spec.json          # read-only diff
+python -m deploy deploy --spec spec.json [--yes]  # validate (dry run) -> commit
+python -m deploy status --run-id <id>
+python -m deploy harden --run-id <id>             # root-fix proposal + regression test
+```
+
+Self-contained: `pip install -r requirements.txt` is all it needs — no other repo
+on the path. The NVIDIA NIM client lives in [`deploy/llm.py`](deploy/llm.py) and the
+generate→validate→repair loop plus the listing checks in
+[`deploy/listing_text.py`](deploy/listing_text.py). Manufacture calls the LLM only
+for per-locale prose — title, short description, full description, release notes —
+held to Play's length limits and title policy and re-prompted on any violation;
+package, contact details, track, version codes, rollout, images and the Data Safety
+CSV are copied verbatim from the input file. Set `NVIDIA_API_KEY` and `NVIDIA_MODEL`
+in `.env` for the LLM calls.
+
+Input file ([`examples/relay-habit-tracker.play.json`](examples/relay-habit-tracker.play.json))
+— the single source of what to deploy: `app` (package_name, default_locale, locales,
+category), `concept` (pitch, features, audience, changelog), `contact` (email,
+website, phone), `urls` (privacy_policy_url), `release` (track, aab_path,
+version_codes, status, user_fraction), `data_safety.collected[]` (the ground-truth
+data facts), `media` (screenshots, icon, feature graphic).
+
+**Console-only — the API has no field for these** (checked against the discovery doc):
+app category, privacy policy URL, content rating (IARC), target audience, ads
+declaration. Set them once in Play Console; production publishing is blocked without them.
+
+Exit codes: 0 ok/noop · 2 validation/data halt · 3 auth/not-found · 4 declined · 1 unexpected.
+Tests: `python -m pytest tests/deploy` (offline). Live dry run (never commits):
+`PLAY_LIVE_DRYRUN=1 PLAY_LIVE_SPEC=spec.json python -m pytest tests/deploy/test_apply_dryrun.py`.
