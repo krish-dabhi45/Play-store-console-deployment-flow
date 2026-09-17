@@ -1,6 +1,6 @@
 # Play Store Console deployment flow
 
-Creates a **new app shell** in the Google Play Console from a script — the one
+Creates a **new app shell** in the Google Play Console from a script the one
 step the public `androidpublisher` REST API cannot do. Everything after the shell
 exists (bundle upload, listing, data safety, rollout) stays on your existing
 service-account REST automation. This repo owns only the create step.
@@ -23,11 +23,11 @@ A real create-app capture (`secrets/captures/`) also shows two `leafblower` call
 ~2 KB token) — **but those run on page load, and `createAppV2` carries no such
 token.** So the create call is gated by *credentials*, not by browser attestation.
 
-We still run the create **inside your Chrome** rather than from Python — the tool
+We still run the create **inside your Chrome** rather than from Python the tool
 attaches over CDP and issues the `fetch()` from an open `play.google.com/console`
 tab. That way:
 
-- your session **never leaves the browser** — no cookie is copied into Python;
+- your session **never leaves the browser** no cookie is copied into Python;
 - Chrome attaches the exact first-party cookies, `Origin` and browser headers the
   real UI sends, so nothing is subtly wrong;
 - the `SAPISIDHASH` is computed in-page from the live cookie.
@@ -75,7 +75,7 @@ launcher and sign in once:
 python -m playconsole.launch_chrome        # opens Chrome on :9222, dedicated profile
 ```
 
-Chrome asks **"Allow remote debugging?"** the first time — click **Allow**. A
+Chrome asks **"Allow remote debugging?"** the first time click **Allow**. A
 small local relay (`playconsole.cdp_relay`, started automatically) then holds that
 one approved connection, so later runs reuse it and Chrome does **not** prompt
 again until it restarts. Stop the relay with
@@ -108,7 +108,7 @@ python -m playconsole "My App" --force     # only if you know the quota has rese
 ```
 
 **About that quota:** `createAppV2` is rate-limited **per Google account on
-Google's servers** (`HTTP 429`, `RESOURCE_EXHAUSTED`) — the identical limit the
+Google's servers** (`HTTP 429`, `RESOURCE_EXHAUSTED`) the identical limit the
 Play Console *web UI* enforces, so if the console also refuses to create an app,
 that is the same account-level throttle, not a broken tool or account. It restores
 on its own (minutes to a few hours). No client can raise it; the guard only keeps
@@ -146,7 +146,7 @@ touches it.
 Creating an app is **three** first-party calls (all captured from a real create),
 in order, on `playconsoleapps-pa.clients6.google.com/v1/developers/<devId>`:
 
-1. `:createAppV2` (POST) — the app record. Body, for App + Free + all declarations:
+1. `:createAppV2` (POST) the app record. Body, for App + Free + all declarations:
    ```json
    {"1":{"1":"<devId>"},"2":"<name>","3":"<lang>",
     "4":1,"5":false,"6":true,"7":true,"9":{"1":true},"11":"<package>"}
