@@ -1,56 +1,25 @@
 """Offline: turn a ledger entry into a proposed root fix + regression test
-(PRD §14). NOT on the live deploy path — runs after a halted run. It PROPOSES;
-a human approves and merges. Never auto-commits."""
+(PRD §14). NOT on the live deploy path — runs after a halted run. An LLM MAY
+draft this; a human MUST approve before merge. Never auto-commits."""
 from __future__ import annotations
 
-import json
 from dataclasses import dataclass
 
 from .errors import ErrorClass, LedgerEntry
 
-# Google's API field name (last path segment) -> our spec symbol.
-_FIELD_MAP = {
-    "title": ("Listing", "title"),
-    "shortDescription": ("Listing", "short_description"),
-    "fullDescription": ("Listing", "full_description"),
-    "versionCodes": ("Release", "version_codes"),
-    "userFraction": ("Release", "user_fraction"),
-    "releaseNotes": ("Release", "release_notes"),
-    "safetyLabels": ("DataSafety", "safety_labels_csv"),
-}
+_ROOT_FIXABLE = (ErrorClass.DATA_REJECTED, ErrorClass.NOVEL)
 
 
 @dataclass
 class RootFixProposal:
-    ledger_id: int | None
-    target: str      # file + symbol to change
-    change: str      # the exact constraint to add
-    test: str        # pytest source that FAILS while the bad input is still accepted
-    rationale: str   # Google's reason string, verbatim
+    target: str        # file+symbol to change, e.g. "deploy/spec.py:Listing.title"
+    change: str         # the exact constraint to add
+    test: str            # a pytest regression test as source text
+    rationale: str        # quoting Google's reason string
 
 
-def _symbol(google_field: str | None) -> tuple[str, str] | None:
-    if not google_field:
-        return None
-    return _FIELD_MAP.get(google_field.replace("[", ".").split(".")[-1].rstrip("]"))
-
-
-def _change(sym: tuple[str, str] | None, spec: dict | None) -> str:
-    if sym and sym[0] == "Listing" and spec:
-        rejected = max(len(l[sym[1]]) for l in spec["listings"].values())
-        return (f"Listing.{sym[1]}: set max_length to at most {rejected - 1} "
-                f"(Google rejected a {rejected}-char value).")
-    if sym:
-        return f"{sym[0]}.{sym[1]}: add a constraint that rejects the value in this run's spec."
-    return "Add a validate.py rule matching Google's reason, with a stable error code."
-
-
-def _test(entry: LedgerEntry, spec_json: str | None) -> str:
-    if not spec_json:
-        return "# no spec stored for this run — paste the rejected spec to build a test"
-    reason = (entry.google_reason or "").replace('"""', "'")
-    return f'''def test_regression_ledger_{entry.id}():
-    """Ledger #{entry.id}: {reason}"""
+_TEST_TEMPLATE = '''def test_regression_{n}():
+    """Regression for ledger entry #{entry_id}: {reason}"""
     import json
     import pytest
     from deploy.config import DeployConfig
@@ -64,20 +33,23 @@ def _test(entry: LedgerEntry, spec_json: str | None) -> str:
 '''
 
 
-def propose_root_fix(entry: LedgerEntry, spec_json: str | None = None) -> RootFixProposal:
-    if entry.error_class not in (ErrorClass.DATA_REJECTED, ErrorClass.NOVEL):
-        raise ValueError(f"ledger #{entry.id} is {entry.error_class.value}, not root-fixable")
-    sym = _symbol(entry.field)
-    spec = json.loads(spec_json) if spec_json else None
-    return RootFixProposal(
-        ledger_id=entry.id,
-        target=f"deploy/spec.py:{sym[0]}.{sym[1]}" if sym else "deploy/validate.py:<new rule>",
-        change=_change(sym, spec),
-        test=_test(entry, spec_json),
-        rationale=entry.google_reason or entry.raw_detail or "(no detail captured)",
-    )
+def propose_root_fix(entry: LedgerEntry, spec_json: str = "{}") -> RootFixProposal:
+    if entry.error_class not in _ROOT_FIXABLE:
+        raise ValueError(
+            f"propose_root_fix: ledger entry #{entry.id} is {entry.error_class.value}, "
+            "not root-fixable (only DATA_REJECTED/NOVEL are)")
+    target = f"deploy/spec.py:{entry.field}" if entry.field else "deploy/validate.py:<new rule>"
+    change = (
+        f"Add/tighten a Pydantic constraint on {entry.field!r} so this input is rejected "
+        "locally before it ever reaches the store."
+        if entry.field else
+        "Add a validate.py rule matching this error's condition, keyed by a stable code.")
+    test_src = _TEST_TEMPLATE.format(n=entry.id or "X", entry_id=entry.id,
+                                     reason=(entry.google_reason or "").replace("\n", " "),
+                                     spec_json=spec_json)
+    return RootFixProposal(target=target, change=change, test=test_src,
+                           rationale=entry.google_reason or entry.raw_detail or "(no detail captured)")
 
 
-def propose_for_run(entries: list[LedgerEntry], spec_json: str | None = None) -> list[RootFixProposal]:
-    return [propose_root_fix(e, spec_json) for e in entries
-            if e.error_class in (ErrorClass.DATA_REJECTED, ErrorClass.NOVEL)]
+def propose_for_run(entries: list[LedgerEntry], spec_json: str = "{}") -> list[RootFixProposal]:
+    return [propose_root_fix(e, spec_json) for e in entries if e.error_class in _ROOT_FIXABLE]

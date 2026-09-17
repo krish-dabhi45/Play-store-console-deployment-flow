@@ -1,7 +1,7 @@
-"""Manufacture: play_input.json -> DeploymentSpec (PRD §9). Self-contained —
-the LLM client (deploy/llm.py) and the parse/validate/repair loop + field checks
-(deploy/listing_text.py) live in THIS repo, so the flow ships without any other
-pipeline on the path.
+"""Manufacture: play_input.json -> DeploymentSpec (PRD §9), on the ASC
+pipeline's own machinery — its NVIDIA client + key pool, its parse/validate/
+repair loop (agent_loop.run_agent), and its semantic validators. Nothing here is
+a second LLM stack.
 
   LLM (one agent, one call per locale): title, shortDescription, fullDescription,
       release notes — prose only, held to Play's limits + policy by a validator;
@@ -15,20 +15,15 @@ import asyncio
 import csv
 import io
 
+from asc_pipeline.generation.agent_loop import run_agent
+from asc_pipeline.generation.content_generator import _fit_text_to_char_limit
+from asc_pipeline.generation.llm.nvidia_client import NvidiaClient
+from asc_pipeline.generation.llm.pool import KeyPool
+from asc_pipeline.validators import limits as asc_limits
+from asc_pipeline.validators import semantic
 from pydantic import ValidationError as PydanticError
 
 from .config import DeployConfig
-from .listing_text import (
-    Finding,
-    check_banned_words,
-    check_budget_use,
-    check_char_limit,
-    check_curse_words,
-    check_llm_noise,
-    fit_text_to_char_limit,
-    run_agent,
-)
-from .llm import NvidiaClient
 from .spec import (
     FULL_DESCRIPTION_MAX,
     RELEASE_NOTES_MAX,
@@ -45,15 +40,17 @@ from .spec import (
 )
 from .validate import title_rules, validate_spec
 
-# Floors: ours, not Google's. An unspent character is search surface forfeited.
-TITLE_MIN = 20                                      # of 30
+# Floors: ours, not Google's — mirror the ASC pipeline's (asc limits.py). An
+# unspent character is search surface the listing forfeits.
+TITLE_MIN = asc_limits.NAME_MIN_CHARS               # 20 of 30
 SHORT_DESCRIPTION_MIN = 60                          # of 80
-FULL_DESCRIPTION_MIN = 700                          # of 4000
+FULL_DESCRIPTION_MIN = asc_limits.DESCRIPTION_MIN_CHARS  # 700 of 4000
 
 # The answer keys are "description" / "whatsNew", not Play's "fullDescription" /
-# "releaseNotes", on purpose: listing_text.parse_json scrubs every string and
-# keeps line breaks ONLY for keys in MULTILINE_FIELDS ({description, whatsNew}).
-# Under Play's names every paragraph and bullet would be flattened into one line.
+# "releaseNotes", on purpose: asc's parse_json scrubs every string and keeps line
+# breaks ONLY for keys in semantic.MULTILINE_FIELDS ({description, whatsNew,
+# reviewNotes}). Under Play's names every paragraph and bullet would be
+# flattened into one line.
 PLAY_CONTENT = f"""You are a Google Play store listing copywriter. You write one Google Play store listing in JSON, from the supplied app description, in the language of the given locale.
 
 CORE DIRECTIVES
@@ -121,41 +118,41 @@ def build_user(inp: PlayInput, locale: str) -> str:
     return "\n".join(lines)
 
 
-def validate_listing(data, inp: PlayInput) -> tuple[dict, list[Finding]]:
+def validate_listing(data, inp: PlayInput) -> tuple[dict, list[semantic.Finding]]:
     """The repair loop's gate. Deterministic fixes first (only trims prose, never
     invents); everything else becomes a Finding fed back to the model."""
     if not isinstance(data, dict):
-        return {}, [Finding("listing", "not_object", "expected a JSON object")]
-    findings: list[Finding] = []
+        return {}, [semantic.Finding("listing", "not_object", "expected a JSON object")]
+    findings: list[semantic.Finding] = []
     data = {k: data.get(k) if isinstance(data.get(k), str) else "" for k in _FIELDS}
 
     for key in ("title", "shortDescription", "description"):
         if not data[key].strip():
-            findings.append(Finding(f"listing.{key}", "missing", f"{key} missing or empty"))
+            findings.append(semantic.Finding(f"listing.{key}", "missing", f"{key} missing or empty"))
     has_changelog = any(x.strip() for x in inp.concept.changelog)
     if has_changelog and not data["whatsNew"].strip():
-        findings.append(Finding("listing.whatsNew", "missing",
-                                "whatsNew is required - write it from the supplied changelog"))
+        findings.append(semantic.Finding("listing.whatsNew", "missing",
+                                         "whatsNew is required - write it from the supplied changelog"))
     if not has_changelog and data["whatsNew"].strip():
-        findings.append(Finding("listing.whatsNew", "invented",
-                                "no changelog was supplied - whatsNew must be an empty string"))
+        findings.append(semantic.Finding("listing.whatsNew", "invented",
+                                         "no changelog was supplied - whatsNew must be an empty string"))
 
     trimmed = set()
     for key in _TRIMMABLE:
-        fitted = fit_text_to_char_limit(data[key], _FIELDS[key])
+        fitted = _fit_text_to_char_limit(data[key], _FIELDS[key])
         if fitted != data[key]:
             trimmed.add(key)
         data[key] = fitted
 
     for key, cap in _FIELDS.items():
         field = f"listing.{key}"
-        findings += check_char_limit(field, data[key], cap)
-        findings += check_curse_words(field, data[key])
-        findings += check_banned_words(field, data[key])
-        findings += check_llm_noise(field, data[key])
+        findings += semantic.check_char_limit(field, data[key], cap)
+        findings += semantic.check_curse_words(field, data[key])
+        findings += semantic.check_banned_words(field, data[key])
+        findings += semantic.check_llm_noise(field, data[key])
         if key in _FLOORS and key not in trimmed and data[key].strip():
-            findings += check_budget_use(field, data[key], _FLOORS[key], cap)
-    findings += [Finding("listing.title", e.code, e.message) for e in title_rules(data["title"])]
+            findings += semantic.check_budget_use(field, data[key], _FLOORS[key], cap)
+    findings += [semantic.Finding("listing.title", e.code, e.message) for e in title_rules(data["title"])]
     return data, findings
 
 
@@ -209,13 +206,14 @@ async def manufacture_async(cfg: DeployConfig, inp: PlayInput, client) -> Deploy
 
 
 def build_llm_client(cfg: DeployConfig) -> NvidiaClient:
-    """Raised, not warned: a missing key would otherwise surface as a 401 minutes in."""
+    """Same construction as the ASC orchestrator's build_nvidia_client. Raised,
+    not warned: a missing key would otherwise surface as a 401 minutes in."""
     if not cfg.nvidia_api_key:
         raise ManufactureError("NVIDIA_API_KEY is empty - manufacture runs on NVIDIA. Set it in .env.")
     if not cfg.nvidia_model or cfg.nvidia_model == "Your_Model_Here":
         raise ManufactureError(f"NVIDIA_MODEL is not set (got {cfg.nvidia_model!r}). Set it in .env.")
-    return NvidiaClient(cfg.nvidia_api_key, cfg.nvidia_base_url, cfg.nvidia_model,
-                        temperature=cfg.llm_temperature_content,
+    return NvidiaClient(KeyPool([cfg.nvidia_api_key], rpm=cfg.nvidia_rpm), cfg.nvidia_base_url,
+                        cfg.nvidia_model, temperature=cfg.llm_temperature_content,
                         request_timeout=cfg.llm_request_timeout)
 
 

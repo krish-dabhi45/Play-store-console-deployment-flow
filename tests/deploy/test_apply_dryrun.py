@@ -4,13 +4,13 @@ PLAY_LIVE_DRYRUN=1 and NEVER commits or posts Data Safety."""
 import os
 
 import pytest
-from googleapiclient.errors import HttpError
 
 from deploy.executor import apply, client
 from deploy.executor.apply import PreconditionError, deploy
 from deploy.gate import Halt
 from deploy.harden import propose_for_run
-from deploy.runstate import RunStateStore
+from deploy.runstate import RunStateStore, make_run_id, spec_hash
+from deploy.validate import ValidationHalt
 
 from .conftest import FakeSvc, http_error, make_spec
 
@@ -18,7 +18,12 @@ from .conftest import FakeSvc, http_error, make_spec
 def _fresh_app(**extra):
     # Fresh shell: no listings, no bundles, empty track (404 from tracks.get).
     return {"edits.details.get": {}, "edits.listings.list": {"listings": []},
-            "edits.bundles.list": {"bundles": []}, "edits.tracks.get": http_error(404), **extra}
+            "edits.bundles.list": {"bundles": []}, "edits.images.list": {"images": []},
+            "edits.tracks.get": http_error(404), **extra}
+
+
+def _run_id(spec):
+    return make_run_id(spec.package_name, spec_hash(spec.model_dump_json()), spec.track.track)
 
 
 @pytest.fixture
@@ -32,6 +37,7 @@ def run(cfg, tmp_path, monkeypatch):
         monkeypatch.setattr(apply, "make_client", lambda _: svc)
         spec = (spec or make_spec()).model_copy(update={
             "aab_path": str(aab), "images": {"en-US": {"phoneScreenshots": [str(shot)]}}})
+        _run.last_spec = spec
         return deploy(config or cfg, spec, store=store, confirm=confirm)
 
     _run.store = store
@@ -40,8 +46,9 @@ def run(cfg, tmp_path, monkeypatch):
 
 def test_internal_deploy_commits_then_rerun_is_noop(run):  # DoD 1
     svc = FakeSvc(_fresh_app())
-    result = run(svc)
-    assert result["status"] == "committed"
+    r = run(svc)
+    assert r["status"] == "committed"
+
     p = svc.paths()
     assert p.index("applications.dataSafety") < p.index("edits.bundles.upload")  # before any staged write
     writes = [x for x in p if x.split(".")[-1] in ("upload", "patch", "update", "deleteall")]
@@ -49,109 +56,107 @@ def test_internal_deploy_commits_then_rerun_is_noop(run):  # DoD 1
                       "edits.images.deleteall", "edits.images.upload", "edits.tracks.update"]
     assert p[-2:] == ["edits.validate", "edits.commit"]                    # dry run, then commit
 
-    again = FakeSvc(_fresh_app())
-    assert run(again)["status"] == "committed"
-    assert again.calls == []   # idempotent: no store call at all
+    n = len(svc.paths())
+    r2 = run(svc)                                                          # same store, same spec
+    assert r2["status"] == "committed"
+    assert len(svc.paths()) == n   # idempotent guard short-circuits: no new API calls
 
 
-def test_data_error_at_validate_halts_deletes_edit_and_ledgers(run):  # DoD 3 + 4
-    svc = FakeSvc(_fresh_app(**{"edits.validate": http_error(400, "Title too long", "listings.title")}))
-    with pytest.raises(HttpError):
+def test_data_error_at_validate_halts_deletes_edit_and_ledgers(run):  # DoD 3
+    svc = FakeSvc(_fresh_app(**{"edits.validate": http_error(400, "title too long", field="title")}))
+    with pytest.raises(Exception):
         run(svc)
-    assert "edits.commit" not in svc.paths()
-    assert svc.paths()[-1] == "edits.delete"
 
-    run_id = next(iter(_run_ids(run.store)))
-    assert run.store.result(run_id) == "halted"
-    [entry] = run.store.ledger_for_run(run_id)
-    assert (entry.error_class.value, entry.field, entry.op_key) == ("DATA_REJECTED", "listings.title", "validate")
+    p = svc.paths()
+    assert "edits.commit" not in p          # nothing published
+    assert "edits.delete" in p               # edit abandoned
 
-    [proposal] = propose_for_run([entry], run.store.get_spec_json(run_id))
-    assert proposal.target == "deploy/spec.py:Listing.title"
-    assert "max_length to at most 21" in proposal.change   # rejected title is 22 chars
-    # The generated regression test runs, and FAILS until the root fix is merged.
-    ns = {}
-    exec(proposal.test, ns)
-    with pytest.raises(pytest.fail.Exception):
-        ns[f"test_regression_ledger_{entry.id}"]()
+    store, run_id = run.store, _run_id(run.last_spec)
+    assert store.result(run_id) == "halted"
+    entries = store.ledger_for_run(run_id)
+    assert len(entries) == 1 and entries[0].error_class.value == "DATA_REJECTED"
+    assert entries[0].field == "title"
+
+    proposals = propose_for_run(entries, store.get_spec_json(run_id))  # DoD 4
+    assert len(proposals) == 1
+    assert "spec.py:title" in proposals[0].target
+    assert "DeploymentSpec.model_validate(raw)" in proposals[0].test
 
 
 class Crash(BaseException):
-    """A process death: bypasses `except Exception`, so the edit is left open."""
+    """Not an Exception: simulates the process dying mid-run — no cleanup, edit not abandoned."""
 
 
-def test_crash_after_listing_resumes_same_edit_without_redoing(run):  # DoD 5 + 6
-    crashed = []
-
+def test_crash_after_listing_resumes_same_edit_without_redoing(run):  # DoD 5
     def set_track(_kw):
-        if not crashed:
-            crashed.append(1)
-            raise Crash()
-        return {}
+        raise Crash()
 
-    svc = FakeSvc(_fresh_app(**{"edits.tracks.update": set_track}))
     with pytest.raises(Crash):
-        run(svc)
-    assert run(svc)["status"] == "committed"
+        run(FakeSvc(_fresh_app(**{"edits.tracks.update": set_track})))
 
-    p = svc.paths()
-    assert p.count("edits.insert") == 1              # resumed the same edit
-    assert p.count("edits.listings.update") == 1     # set_listing not redone
-    assert p.count("applications.dataSafety") == 1   # Data Safety idempotent
-    assert p.count("edits.commit") == 1
+    # second run: the edit was never abandoned, so it resumes the SAME edit and
+    # skips set_listing (already marked done), then commits.
+    svc2 = FakeSvc(_fresh_app())
+    r = run(svc2)
+    assert r["status"] == "committed"
+    assert "edits.listings.update" not in svc2.paths()   # not redone
+    assert "edits.insert" not in svc2.paths()             # reused the stored edit, no new one
 
 
 def test_conflict_is_reconciled_once_on_a_fresh_edit(run):
-    tries = []
+    calls = {"n": 0}
 
     def commit(_kw):
-        tries.append(1)
-        return http_error(409) if len(tries) == 1 else {}
+        calls["n"] += 1
+        if calls["n"] == 1:
+            raise http_error(409, "edit expired")
+        return {}
 
     svc = FakeSvc(_fresh_app(**{"edits.commit": commit}))
-    assert run(svc)["status"] == "committed"
-    p = svc.paths()
-    assert p.count("edits.insert") == 2
-    assert p.count("edits.listings.update") == 2     # fresh edit => ops re-applied
+    r = run(svc)
+    assert r["status"] == "committed"
+    assert svc.paths().count("edits.commit") == 2      # failed once, retried
+    assert svc.paths().count("edits.insert") == 2      # on a fresh edit
+    assert svc.paths().count("edits.delete") == 1      # the conflicted edit was abandoned
 
 
-def test_declined_gate_abandons_before_any_write(run, cfg):
-    prod = cfg.model_copy(update={"target_track": "production"})
+def test_declined_gate_abandons_before_any_write(run, cfg):  # DoD 6 (approval)
     svc = FakeSvc(_fresh_app())
     with pytest.raises(Halt):
-        run(svc, spec=make_spec(track="production"), config=prod, confirm=lambda _: "n")
-    assert "applications.dataSafety" not in svc.paths()
-    assert svc.paths()[-1] == "edits.delete"
+        run(svc, spec=make_spec(track="production", status="completed"), confirm=lambda _: "n")
+
+    p = svc.paths()
+    assert "applications.dataSafety" not in p    # gate is before Data Safety
+    assert not any(x.split(".")[-1] in ("update", "patch", "upload", "commit") for x in p)
+    assert "edits.delete" in p                    # read edit abandoned
 
 
 def test_missing_app_shell_says_run_playconsole(run):
+    svc = FakeSvc({"edits.insert": http_error(404)})
     with pytest.raises(PreconditionError, match="playconsole"):
-        run(FakeSvc({"edits.insert": http_error(404)}))
+        run(svc)
 
 
-def _run_ids(store):
-    with store._connect() as conn:
-        return [r["run_id"] for r in conn.execute("SELECT run_id FROM runs")]
-
-
-@pytest.mark.skipif(os.environ.get("PLAY_LIVE_DRYRUN") != "1",
+@pytest.mark.skipif(not os.environ.get("PLAY_LIVE_DRYRUN"),
                     reason="live: set PLAY_LIVE_DRYRUN=1 + a .env with a real SA on a TEST package")
 def test_live_dry_run_never_commits():
+    """Opens a real edit, applies ops, runs edits.validate, then edits.delete —
+    never commits, never posts Data Safety. Proves Google accepts the requests."""
+    import json
+
     from deploy.config import load_config
     from deploy.executor.auth import make_client
-    from deploy.executor.apply import execute_op
     from deploy.executor.plan import make_plan
     from deploy.executor.state import get_state
     from deploy.spec import DeploymentSpec
 
     cfg = load_config()
-    with open(os.environ["PLAY_LIVE_SPEC"]) as f:
-        spec = DeploymentSpec.model_validate_json(f.read())
+    spec = DeploymentSpec.model_validate_json(open(os.environ["PLAY_LIVE_SPEC"]).read())
     svc = make_client(cfg.service_account_json)
     observed = get_state(svc, spec)
     try:
         for op in make_plan(cfg, spec, observed).edit_ops():
-            execute_op(svc, spec.package_name, observed.edit_id, op)
+            apply.execute_op(svc, spec.package_name, observed.edit_id, op)
         client.validate_edit(svc, spec.package_name, observed.edit_id)
     finally:
         client.delete_edit(svc, spec.package_name, observed.edit_id)

@@ -35,13 +35,32 @@ class Config(BaseModel):
     # from Chrome's DevToolsActivePort file (chrome_profile_dir + default Chrome).
     cdp_host: str = "127.0.0.1"
     cdp_port: int | None = None
-    # Where to look for a DevToolsActivePort file, if you started Chrome on a
-    # specific --user-data-dir. Discovery also checks the OS-default Chrome dir.
-    chrome_profile_dir: str = "secrets/chrome_profile"
-    default_language: str = "en-US"         # the create form's "Default language"
+    # If nothing is listening on cdp_port: OFF (default) → fail with clear
+    # instructions, never surprise-spawn a window. ON → auto-launch a dedicated
+    # debug Chrome on chrome_profile_dir and attach (opt in explicitly).
+    cdp_autolaunch: bool = False
+    launch_timeout: float = 30.0            # wait for an auto-launched CDP port
+    approve_timeout: float = 60.0           # wait for you to click Allow on Chrome's
+                                            # "Allow remote debugging?" prompt
+    relay_port: int = 9223                  # local relay holding the ONE approved
+                                            # Chrome connection (see cdp_relay.py)
+
+    # --- launch mode (used only when cdp_port is unset) ---
+    chrome_profile_dir: str = "secrets/chrome_profile"  # dedicated, logged-in profile
+    headless: bool = True                   # no visible window; the engine still runs
+    default_language: str = "en-US"         # applied as the Chrome locale; the create
+                                            # form's "Default language" pre-selects it
     element_timeout: float = 15.0           # per-element wait
     create_timeout: float = 60.0            # wait for the URL to reach /app/<id>/
     screenshot_dir: str = "screenshots"     # failure screenshots land here
+
+    # --- local createAppV2 cooldown guard (advisory; Google enforces the real,
+    # per-account server-side limit — see quota_guard.py) ---
+    create_history_file: str = "secrets/create_history.json"  # local outcome log
+    create_min_interval: float = 60.0       # min seconds between successful creates
+    quota_cooldown: float = 900.0           # base wait after one 429; doubles per
+                                            # consecutive 429, capped below
+    quota_cooldown_max: float = 3600.0      # cap on the escalating 429 backoff
 
     # --- the app to create (so a filled .env needs no CLI args) ---
     app_name: str = ""                      # PLAY_APP_NAME; CLI arg overrides it
@@ -81,11 +100,19 @@ def load_config(env_path: str = ".env") -> Config:
         "developer_id": pick("PLAY_DEVELOPER_ID"),
         "cdp_host": pick("PLAY_CDP_HOST"),
         "cdp_port": pick("PLAY_CDP_PORT"),
+        "cdp_autolaunch": _as_bool(pick("PLAY_CDP_AUTOLAUNCH"), True),
+        "launch_timeout": pick("PLAY_LAUNCH_TIMEOUT"),
+        "approve_timeout": pick("PLAY_APPROVE_TIMEOUT"),
+        "relay_port": pick("PLAY_RELAY_PORT"),
         "chrome_profile_dir": pick("PLAY_CHROME_PROFILE_DIR"),
         "default_language": pick("PLAY_LANGUAGE"),
         "element_timeout": pick("PLAY_ELEMENT_TIMEOUT"),
         "create_timeout": pick("PLAY_CREATE_TIMEOUT"),
         "screenshot_dir": pick("PLAY_SCREENSHOT_DIR"),
+        "create_history_file": pick("PLAY_CREATE_HISTORY"),
+        "create_min_interval": pick("PLAY_CREATE_MIN_INTERVAL"),
+        "quota_cooldown": pick("PLAY_QUOTA_COOLDOWN"),
+        "quota_cooldown_max": pick("PLAY_QUOTA_COOLDOWN_MAX"),
         "app_name": pick("PLAY_APP_NAME"),
         "is_game": _as_bool(pick("PLAY_APP_GAME"), False),
         "is_free": _as_bool(pick("PLAY_APP_FREE"), True),

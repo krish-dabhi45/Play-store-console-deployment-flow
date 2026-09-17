@@ -10,7 +10,7 @@ import json
 import sys
 
 from .config import load_config
-from .errors import ErrorClass
+from .errors import ErrorClass, classify
 from .executor.apply import PreconditionError, deploy as run_deploy
 from .executor.plan import make_plan
 from .executor.state import get_state
@@ -27,7 +27,7 @@ def _load_spec(path: str) -> DeploymentSpec:
 
 
 def cmd_manufacture(a: argparse.Namespace) -> int:
-    from .manufacture import ManufactureError, manufacture  # lazy: pulls in httpx (deploy/llm.py)
+    from .manufacture import ManufactureError, manufacture  # lazy: pulls in asc_pipeline
 
     cfg = load_config(a.env)
     with open(a.input) as f:
@@ -57,18 +57,17 @@ def cmd_plan(a: argparse.Namespace) -> int:
             print(f"error: {err.code}: {err.message}", file=sys.stderr)
         return 2
 
+    from .executor import client
     from .executor.auth import make_client
     svc = make_client(cfg.service_account_json)
     try:
         observed = get_state(svc, spec)
     except Exception as e:
-        from .errors import classify
         if classify(e).error_class == ErrorClass.NOT_FOUND:
             print("error: NOT_FOUND — run `python -m playconsole` first", file=sys.stderr)
             return 3
         raise
     plan = make_plan(cfg, spec, observed)
-    from .executor import client
     client.delete_edit(svc, spec.package_name, observed.edit_id)  # plan is read-only
 
     if not plan.edit_ops():
@@ -100,7 +99,6 @@ def cmd_deploy(a: argparse.Namespace) -> int:
         print(f"declined: {e}", file=sys.stderr)
         return 4
     except Exception as e:
-        from .errors import classify
         classified = classify(e)
         if classified.error_class in (ErrorClass.AUTH, ErrorClass.NOT_FOUND):
             print(f"error: {classified.error_class.value}: {e}", file=sys.stderr)
@@ -125,7 +123,7 @@ def cmd_harden(a: argparse.Namespace) -> int:
     cfg = load_config(a.env)
     store = RunStateStore(cfg.db_path)
     entries = store.ledger_for_run(a.run_id)
-    proposals = propose_for_run(entries, store.get_spec_json(a.run_id))
+    proposals = propose_for_run(entries, store.get_spec_json(a.run_id) or "{}")
     if not proposals:
         print("no root-fixable ledger entries for this run")
         return 0

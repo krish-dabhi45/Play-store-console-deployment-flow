@@ -22,9 +22,8 @@ log = logging.getLogger(__name__)
 _HALT_MESSAGES = {
     ErrorClass.AUTH: "AUTH: check the service account's Play Console permissions/scope.",
     ErrorClass.NOT_FOUND: (
-        "NOT_FOUND: the app shell does not exist yet (or has no first bundle). "
-        "Run `python -m playconsole` to create it first (PRD §22)."
-    ),
+        "NOT_FOUND: the app shell does not exist yet (or has no first bundle). Run "
+        "`python -m playconsole` to create it first (PRD §22)."),
 }
 
 
@@ -61,13 +60,11 @@ def handle_error(store: RunStateStore, run_id: str, op_key: str | None, exc: Exc
     classified = classify(exc)
     if classified.error_class in (ErrorClass.DATA_REJECTED, ErrorClass.NOVEL):
         entry_id = store.add_ledger_entry(LedgerEntry(
-            run_id=run_id, error_class=classified.error_class,
-            http_status=classified.http_status, field=classified.field,
-            google_reason=classified.google_reason, raw_detail=classified.raw_detail,
-            op_key=op_key,
-        ))
-        log.error("halt: run=%s op=%s ledger=%s class=%s reason=%s", run_id, op_key,
-                  entry_id, classified.error_class.value, classified.google_reason)
+            run_id=run_id, error_class=classified.error_class, http_status=classified.http_status,
+            field=classified.field, google_reason=classified.google_reason,
+            raw_detail=classified.raw_detail, op_key=op_key))
+        log.error("halt: run=%s op=%s ledger=%s class=%s reason=%s", run_id, op_key, entry_id,
+                  classified.error_class.value, classified.google_reason)
     else:
         log.error("halt: run=%s op=%s class=%s %s", run_id, op_key, classified.error_class.value,
                   _HALT_MESSAGES.get(classified.error_class, str(exc)))
@@ -121,7 +118,6 @@ def deploy(cfg: DeployConfig, spec: DeploymentSpec, store: RunStateStore | None 
         raise
 
     # 4. Data Safety FIRST — separate POST, outside the edit's atomicity
-    posted_safety = False
     if plan.has("set_data_safety") and not store.done(run_id, "data_safety"):
         try:
             with_retry(lambda: client.set_data_safety(svc, spec.package_name, spec.data_safety),
@@ -131,44 +127,30 @@ def deploy(cfg: DeployConfig, spec: DeploymentSpec, store: RunStateStore | None 
             handle_error(store, run_id, "data_safety", e)
             raise
         store.mark(run_id, "data_safety")
-        posted_safety = True
 
-    # 5-7. edit ops -> dry run -> commit. Empty edit_ops => nothing to commit.
-    if not plan.edit_ops():
-        _abandon(svc, store, run_id, spec.package_name, observed.edit_id)
-        status = "committed" if posted_safety else "noop"
-        store.mark_status(run_id, status)
-        return {"status": status, "run_id": run_id}
-
-    # A CONFLICT (409: edit expired / concurrent) is reconciled once: abandon,
-    # re-read, re-plan, retry (PRD §12). Any other error halts.
+    # 5-7: edit ops -> dry-run validate -> commit. A 409 (edit expired/concurrent) is
+    # reconciled ONCE: abandon, re-read, re-plan, retry on a fresh edit (PRD §12).
+    edit_id = observed.edit_id
     for attempt in range(2):
-        edit_id = observed.edit_id
-        op_key = None
         try:
             for op in plan.edit_ops():
-                # Phase keys are per-edit: marks from an abandoned edit must not
-                # skip work on a fresh one.
-                op_key = f"{edit_id}:{op.key}"
-                if store.done(run_id, op_key):
+                if store.done(run_id, op.key):
                     continue
                 with_retry(lambda op=op: execute_op(svc, spec.package_name, edit_id, op),
                            cfg.max_retries, cfg.backoff_cap_s)
-                store.mark(run_id, op_key)
-            op_key = "validate"
-            client.validate_edit(svc, spec.package_name, edit_id)   # DRY RUN, publishes nothing
-            op_key = "commit"
-            client.commit_edit(svc, spec.package_name, edit_id)     # atomic, irreversible
+                store.mark(run_id, op.key)
+            client.validate_edit(svc, spec.package_name, edit_id)   # 6. DRY RUN, publishes nothing
+            client.commit_edit(svc, spec.package_name, edit_id)     # 7. atomic commit
+            store.mark(run_id, "committed")
             break
         except Exception as e:
             _abandon(svc, store, run_id, spec.package_name, edit_id)
             if attempt == 0 and classify(e).error_class == ErrorClass.CONFLICT:
                 observed, plan = _read(cfg, svc, store, run_id, spec)
+                edit_id = observed.edit_id
                 continue
-            handle_error(store, run_id, op_key, e)
+            handle_error(store, run_id, None, e)
             raise
 
-    store.mark(run_id, "committed")
-    store.set_edit(run_id, None)
     store.mark_status(run_id, "committed")
     return {"status": "committed", "run_id": run_id, "edit_id": edit_id}

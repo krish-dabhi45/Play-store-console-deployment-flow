@@ -1,7 +1,8 @@
 # Browser-driven create step. Runs on Windows and macOS.
 nodriver>=0.50.3         # real Chrome over CDP; verified against 0.50.3 (needs
                          # host+port attach, mouse_click, scroll_into_view, apply)
-pydantic>=2              # config model + DeploymentSpec contract
+websockets>=13          # raw CDP socket for `python -m playconsole.capture`
+pydantic>=2              # config model
 python-dotenv>=1.0       # read .env into a local mapping (never mutates os.environ)
 
 # deploy/ — androidpublisher REST pipeline (PRD §4)
@@ -10,5 +11,9 @@ google-auth>=2.20                 # service-account OAuth2
 tenacity>=8                       # transient-error retry/backoff
 httpx>=0.27                   # manufacture only: the vendored NVIDIA NIM client (deploy/llm.py)
 
-# Test-only:
-pytest>=8                # unit tests: python -m pytest
+# --- deploy/ pipeline (python -m deploy …) ---
+google-api-python-client>=2   # androidpublisher v3 client (edits.* + applications.dataSafety)
+google-auth>=2                # service-account OAuth2 credentials
+tenacity>=8                   # transient-error retry/backoff
+# manufacture only: the ASC pipeline's NVIDIA client, repair loop and validators
+-e ../Apps-store-connect-deployment-flow

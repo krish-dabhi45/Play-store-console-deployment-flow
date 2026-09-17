@@ -21,13 +21,12 @@ service-account androidpublisher REST API — see README, "Handoff".
 from __future__ import annotations
 
 import json
-import os
 import re
-import sys
 import time
 import urllib.request
 from pathlib import Path
 
+from .cdp import ensure_relay
 from .config import Config
 
 _APP_ID_IN_URL = re.compile(r"/app/(\d+)/")
@@ -52,12 +51,7 @@ _APP_NAME_SELECTORS = (
 )
 
 
-class PlayConsoleError(RuntimeError):
-    pass
-
-
-class SessionExpired(PlayConsoleError):
-    """The profile is not signed in to Google — a human login is required."""
+from .create_direct import PlayConsoleError, SessionExpired  # shared exception types
 
 
 _CONSOLE_URL = "https://play.google.com/console"
@@ -80,9 +74,20 @@ async def create_app(cfg: Config, *, app_name: str, language: str | None = None,
         raise PlayConsoleError("app_name is required")
     url = _CREATE_URL.format(dev_id=cfg.developer_id)
 
-    # Attach to the existing debug Chrome. Open a NEW tab and, on exit, close only
-    # that tab — never touch the browser itself (it is the user's own).
-    browser = await _open_browser(cfg, uc)
+    if cfg.attach_mode:
+        # Attach through the local relay (cdp_relay.py), which holds the one
+        # approved Chrome connection and serves /json/version, so nodriver attaches
+        # unchanged and Chrome asks "Allow remote debugging?" only when the relay
+        # starts. We open a NEW tab and, on exit, close only that tab.
+        await asyncio.to_thread(ensure_relay, cfg)
+        browser = await uc.start(host="127.0.0.1", port=cfg.relay_port)
+    else:
+        profile = Path(cfg.chrome_profile_dir).expanduser()
+        profile.mkdir(parents=True, exist_ok=True)
+        browser = await uc.start(
+            user_data_dir=str(profile), headless=cfg.headless,
+            browser_args=[f"--lang={language}"])
+
     tab = None
     try:
         tab = await browser.get(url, new_tab=True)
@@ -90,105 +95,14 @@ async def create_app(cfg: Config, *, app_name: str, language: str | None = None,
         return await _fill_and_submit(
             tab, cfg, app_name=app_name.strip(), is_game=is_game, is_free=is_free)
     finally:
-        if tab is not None:
-            try:
-                await tab.close()
-            except Exception:
-                pass  # leaving a tab open is never worth crashing the caller
-
-
-def _cdp_ws_url(host: str, port: int, timeout: float = 1.5) -> str | None:
-    """The browser-level webSocketDebuggerUrl if host:port is a REAL, attachable
-    CDP endpoint, else None. A plain TCP-open check is not enough: a stale
-    DevToolsActivePort, a non-Chrome process, or a chrome://inspect-toggle
-    endpoint (whose CDP is gated behind Chrome's manual 'Allow' approval and does
-    not serve an attachable /json/version) all accept a socket but cannot be
-    driven. Only an endpoint that returns this URL is usable by nodriver."""
-    try:
-        with urllib.request.urlopen(f"http://{host}:{port}/json/version",
-                                    timeout=timeout) as r:
-            return json.loads(r.read().decode()).get("webSocketDebuggerUrl")
-    except Exception:
-        return None
-
-
-def _default_chrome_user_data_dir() -> Path | None:
-    """The OS-default Chrome user-data-dir, where DevToolsActivePort is written
-    when you enable chrome://inspect/#remote-debugging on your everyday Chrome."""
-    home = Path.home()
-    if sys.platform == "darwin":
-        return home / "Library" / "Application Support" / "Google" / "Chrome"
-    if sys.platform.startswith("win"):
-        local = os.environ.get("LOCALAPPDATA")
-        return Path(local) / "Google" / "Chrome" / "User Data" if local else None
-    return home / ".config" / "google-chrome"
-
-
-def _discover_cdp_ports(cfg: Config) -> list[int]:
-    """CDP ports found in DevToolsActivePort files — the file Chrome writes (first
-    line = port) whenever it runs with remote debugging on. We check our dedicated
-    profile and the OS-default Chrome profile. This finds a Chrome that YOU already
-    started with --remote-debugging-port; a normal Chrome with debugging OFF writes
-    no such file, so there is nothing to discover — that is a real limit, not a
-    bug. This tool never starts a Chrome itself."""
-    ports: list[int] = []
-    for d in (Path(cfg.chrome_profile_dir).expanduser(), _default_chrome_user_data_dir()):
-        if not d:
-            continue
-        try:
-            first = (d / "DevToolsActivePort").read_text().splitlines()[0].strip()
-            port = int(first)
-        except (OSError, ValueError, IndexError):
-            continue
-        if port not in ports:
-            ports.append(port)
-    return ports
-
-
-def _attachable_ports(cfg: Config) -> list[int]:
-    """Ports that are REAL, attachable CDP endpoints (validated via /json/version):
-    the configured one first, then any discovered from DevToolsActivePort."""
-    out: list[int] = []
-    for port in ([cfg.cdp_port] if cfg.cdp_port else []) + _discover_cdp_ports(cfg):
-        if port and port not in out and _cdp_ws_url(cfg.cdp_host, port):
-            out.append(port)
-    return out
-
-
-def _no_port_message(cfg: Config, attach_error: Exception | None = None) -> str:
-    port = cfg.cdp_port or 9222
-    detail = ""
-    if attach_error is not None:
-        detail = (f"\nA CDP port was reachable but could not be driven "
-                  f"({attach_error}). If you enabled chrome://inspect/#remote-"
-                  f"debugging, that endpoint is NOT usable — it needs Chrome's "
-                  f"manual 'Allow debugging' approval. Use the --remote-debugging-"
-                  f"port flag below instead.")
-    return (
-        f"No Chrome debugging port found. This tool never opens a browser — it "
-        f"only attaches to a Chrome you already started with a debug port.{detail}\n"
-        f"Start Chrome ONCE with a debug port, sign in to the Play Console, and "
-        f"leave it open:\n"
-        f"  macOS:   \"/Applications/Google Chrome.app/Contents/MacOS/Google Chrome\" "
-        f"--remote-debugging-port={port} --user-data-dir=\"$HOME/pc-chrome\"\n"
-        f"  Windows: \"C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe\" "
-        f"--remote-debugging-port={port} --user-data-dir=\"%USERPROFILE%\\pc-chrome\"\n"
-        f"Then re-run. (PLAY_CDP_PORT={port} must match the port you used.)")
-
-
-async def _open_browser(cfg: Config, uc):
-    """Attach to a Chrome already exposing a CDP debug port. Never launches one.
-
-    Finds a validated endpoint (configured port + any discovered from
-    DevToolsActivePort) and attaches. If none is attachable, raises with clear
-    instructions — it does NOT spawn a window."""
-    last_err: Exception | None = None
-    for port in _attachable_ports(cfg):
-        try:
-            return await uc.start(host=cfg.cdp_host, port=port)
-        except Exception as e:                      # gated/incompatible endpoint
-            last_err = e
-    raise PlayConsoleError(_no_port_message(cfg, last_err))
+        if cfg.attach_mode:
+            if tab is not None:
+                try:
+                    await tab.close()
+                except Exception:
+                    pass  # leaving a tab open is never worth crashing the caller
+        else:
+            browser.stop()
 
 
 async def _guard_signed_in(tab, cfg: Config) -> None:

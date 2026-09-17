@@ -1,3 +1,11 @@
+"""Shared fixtures + a fake androidpublisher service.
+
+FakeSvc mimics the discovery-built client's call shape —
+svc.edits().listings().update(packageName=…, editId=…, body=…).execute() — and
+records the dotted method path of every .execute(). Responses are keyed by that
+path; a value may be a plain result, an HttpError to raise, or a callable(kw)
+so a test can fail a step once and succeed on retry.
+"""
 import json
 
 import httplib2
@@ -9,40 +17,15 @@ from deploy.manufacture import render_data_safety_csv
 from deploy.spec import (AppDetails, DataCollectionFact, DataSafety, DeploymentSpec, Listing,
                          Release, TrackSpec)
 
+_UNSET = object()
 
-def http_error(status: int, message: str = "boom", field: str | None = None) -> HttpError:
-    err = {"code": status, "message": message}
+
+def http_error(status: int, message: str = "", field: str | None = None) -> HttpError:
+    body = {"error": {"code": status, "message": message or f"HTTP {status}", "status": "ERROR"}}
     if field:
-        err["details"] = [{"fieldViolations": [{"field": field, "description": message}]}]
-    return HttpError(httplib2.Response({"status": status}), json.dumps({"error": err}).encode())
-
-
-class FakeSvc:
-    """Stands in for the discovery-built androidpublisher service.
-    `responses` maps a call path ("edits.listings.update") to a value, an
-    Exception to raise, or a callable(kwargs) returning either."""
-
-    def __init__(self, responses=None):
-        self.responses = responses or {}
-        self.calls: list[tuple[str, dict]] = []
-        self._edits = 0
-
-    def paths(self) -> list[str]:
-        return [p for p, _ in self.calls]
-
-    def __getattr__(self, name):
-        return _Node(self, (name,))
-
-
-class _Node:
-    def __init__(self, root, path):
-        self.root, self.path = root, path
-
-    def __getattr__(self, name):
-        return _Node(self.root, self.path + (name,))
-
-    def __call__(self, **kw):
-        return _Req(self.root, ".".join(self.path), kw) if kw else self
+        body["error"]["details"] = [{"fieldViolations": [{"field": field, "description": message}]}]
+    resp = httplib2.Response({"status": status})
+    return HttpError(resp, json.dumps(body).encode("utf-8"))
 
 
 class _Req:
@@ -50,16 +33,42 @@ class _Req:
         self.root, self.path, self.kw = root, path, kw
 
     def execute(self):
-        self.root.calls.append((self.path, self.kw))
-        if self.path == "edits.insert" and self.path not in self.root.responses:
-            self.root._edits += 1
-            return {"id": f"edit{self.root._edits}"}
-        r = self.root.responses.get(self.path, {})
-        if callable(r) and not isinstance(r, Exception):
-            r = r(self.kw)
-        if isinstance(r, Exception):
-            raise r
-        return r
+        self.root._log.append(self.path)
+        val = self.root._responses.get(self.path, _UNSET)
+        if val is _UNSET:
+            if self.path.endswith("insert"):
+                self.root._edit_seq += 1
+                return {"id": f"edit{self.root._edit_seq}"}
+            return {}
+        if callable(val) and not isinstance(val, (dict, list, HttpError)):
+            val = val(self.kw)
+        if isinstance(val, HttpError):
+            raise val
+        return val
+
+
+class _Node:
+    def __init__(self, root, path):
+        self.root, self.path = root, path
+
+    def __getattr__(self, name):
+        return _Node(self.root, f"{self.path}.{name}")
+
+    def __call__(self, **kw):
+        return _Req(self.root, self.path, kw) if kw else self
+
+
+class FakeSvc:
+    def __init__(self, responses=None):
+        self._responses = dict(responses or {})
+        self._log: list[str] = []
+        self._edit_seq = 0
+
+    def paths(self):
+        return list(self._log)
+
+    def __getattr__(self, name):
+        return _Node(self, name)
 
 
 @pytest.fixture

@@ -21,7 +21,7 @@ from deploy.executor import client
 from .conftest import make_spec
 
 DOC = Path(__file__).with_name("androidpublisher_v3_discovery.json")
-REVISION = "20260910"
+REVISION = "20260916"
 P, E = "com.acme.habits", "E1"
 BASE = f"/androidpublisher/v3/applications/{P}"
 

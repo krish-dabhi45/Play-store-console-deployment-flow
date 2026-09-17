@@ -1,6 +1,6 @@
-"""Manufacture end-to-end on the vendored repair loop + JSON parser
-(deploy/listing_text.py), with a scripted LLM in place of NVIDIA. Every prompt
-and every rejection fed back to the model is asserted — no network, no key."""
+"""Manufacture end-to-end on the ASC pipeline's REAL repair loop + JSON parser,
+with a scripted LLM in place of NVIDIA. Every prompt and every rejection fed
+back to the model is asserted — no network, no key."""
 import json
 from pathlib import Path
 
@@ -33,7 +33,7 @@ GOOD = {"title": "Relay: Habit Tracker Streaks",
 
 
 class ScriptedLLM:
-    """Implements listing_text.LLMClient; replays answers in order."""
+    """Implements asc_pipeline's LLMClient protocol; replays answers in order."""
 
     def __init__(self, *answers):
         self.answers = list(answers)

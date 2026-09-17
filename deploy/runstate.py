@@ -1,8 +1,12 @@
-"""SQLite run-state store: idempotent re-entry + the error ledger (PRD §13)."""
+"""SQLite run-state store: idempotent re-entry + the error ledger (PRD §13).
+
+The runs row keeps the open edit id (to resume the SAME edit after a crash) and
+the exact deployed spec JSON (harden.py turns a halted run's spec into a
+regression test).
+"""
 from __future__ import annotations
 
 import hashlib
-import json
 import sqlite3
 from contextlib import contextmanager
 from datetime import datetime, timezone
@@ -71,15 +75,13 @@ class RunStateStore:
         finally:
             conn.close()
 
-    def start_run(self, run_id: str, package: str, spec_hash_: str,
-                  spec_json: str | None = None) -> None:
+    def start_run(self, run_id: str, package: str, spec_hash_: str, spec_json: str) -> None:
         now = _now()
         with self._connect() as conn:
             conn.execute(
-                "INSERT INTO runs (run_id, package, spec_hash, status, created_at, "
-                "updated_at, spec_json) VALUES (?, ?, ?, 'running', ?, ?, ?) "
-                "ON CONFLICT(run_id) DO UPDATE SET status = 'running', updated_at = ?",
-                (run_id, package, spec_hash_, now, now, spec_json, now),
+                "INSERT OR IGNORE INTO runs (run_id, package, spec_hash, status, "
+                "created_at, updated_at, spec_json) VALUES (?, ?, ?, 'running', ?, ?, ?)",
+                (run_id, package, spec_hash_, now, now, spec_json),
             )
 
     def get_spec_json(self, run_id: str) -> str | None:
@@ -94,84 +96,64 @@ class RunStateStore:
 
     def set_edit(self, run_id: str, edit_id: str | None) -> None:
         with self._connect() as conn:
-            conn.execute("UPDATE runs SET edit_id = ? WHERE run_id = ?", (edit_id, run_id))
+            conn.execute("UPDATE runs SET edit_id = ?, updated_at = ? WHERE run_id = ?",
+                         (edit_id, _now(), run_id))
 
     def completed(self, run_id: str) -> bool:
         with self._connect() as conn:
-            row = conn.execute(
-                "SELECT status FROM runs WHERE run_id = ?", (run_id,)
-            ).fetchone()
+            row = conn.execute("SELECT status FROM runs WHERE run_id = ?", (run_id,)).fetchone()
             return bool(row) and row["status"] in ("committed", "noop")
 
     def result(self, run_id: str) -> str | None:
         with self._connect() as conn:
-            row = conn.execute(
-                "SELECT status FROM runs WHERE run_id = ?", (run_id,)
-            ).fetchone()
+            row = conn.execute("SELECT status FROM runs WHERE run_id = ?", (run_id,)).fetchone()
             return row["status"] if row else None
 
     def mark(self, run_id: str, phase: str) -> None:
         with self._connect() as conn:
-            conn.execute(
-                "INSERT OR IGNORE INTO phases (run_id, phase, done_at) VALUES (?, ?, ?)",
-                (run_id, phase, _now()),
-            )
+            conn.execute("INSERT OR IGNORE INTO phases (run_id, phase, done_at) VALUES (?, ?, ?)",
+                         (run_id, phase, _now()))
 
     def done(self, run_id: str, phase: str) -> bool:
         with self._connect() as conn:
-            row = conn.execute(
-                "SELECT 1 FROM phases WHERE run_id = ? AND phase = ?", (run_id, phase)
-            ).fetchone()
+            row = conn.execute("SELECT 1 FROM phases WHERE run_id = ? AND phase = ?",
+                               (run_id, phase)).fetchone()
             return row is not None
 
     def mark_status(self, run_id: str, status: str) -> None:
         with self._connect() as conn:
-            conn.execute(
-                "UPDATE runs SET status = ?, updated_at = ? WHERE run_id = ?",
-                (status, _now(), run_id),
-            )
+            conn.execute("UPDATE runs SET status = ?, updated_at = ? WHERE run_id = ?",
+                         (status, _now(), run_id))
 
     def add_ledger_entry(self, entry: LedgerEntry) -> int:
         with self._connect() as conn:
             cur = conn.execute(
                 "INSERT INTO ledger (run_id, ts, error_class, http_status, field, "
-                "google_reason, raw_detail, op_key, proposed_fix) VALUES "
-                "(?, ?, ?, ?, ?, ?, ?, ?, ?)",
-                (
-                    entry.run_id, _now(), entry.error_class.value, entry.http_status,
-                    entry.field, entry.google_reason, entry.raw_detail, entry.op_key,
-                    entry.proposed_fix,
-                ),
+                "google_reason, raw_detail, op_key, proposed_fix) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                (entry.run_id, _now(), entry.error_class.value, entry.http_status, entry.field,
+                 entry.google_reason, entry.raw_detail, entry.op_key, entry.proposed_fix),
             )
             return cur.lastrowid
 
     def ledger_for_run(self, run_id: str) -> list[LedgerEntry]:
         with self._connect() as conn:
-            rows = conn.execute(
-                "SELECT * FROM ledger WHERE run_id = ? ORDER BY id", (run_id,)
-            ).fetchall()
+            rows = conn.execute("SELECT * FROM ledger WHERE run_id = ? ORDER BY id",
+                                (run_id,)).fetchall()
             return [
-                LedgerEntry(
-                    run_id=r["run_id"], error_class=ErrorClass(r["error_class"]),
-                    http_status=r["http_status"], field=r["field"],
-                    google_reason=r["google_reason"], raw_detail=r["raw_detail"],
-                    op_key=r["op_key"], proposed_fix=r["proposed_fix"],
-                    id=r["id"], ts=r["ts"],
-                )
+                LedgerEntry(run_id=r["run_id"], error_class=ErrorClass(r["error_class"]),
+                            http_status=r["http_status"], field=r["field"],
+                            google_reason=r["google_reason"], raw_detail=r["raw_detail"],
+                            op_key=r["op_key"], proposed_fix=r["proposed_fix"], id=r["id"], ts=r["ts"])
                 for r in rows
             ]
 
     def status(self, run_id: str) -> dict:
         with self._connect() as conn:
             run = conn.execute("SELECT * FROM runs WHERE run_id = ?", (run_id,)).fetchone()
-            phases = conn.execute(
-                "SELECT phase, done_at FROM phases WHERE run_id = ? ORDER BY rowid",
-                (run_id,),
-            ).fetchall()
-            run = {k: v for k, v in dict(run).items() if k != "spec_json"} if run else None
+            phases = conn.execute("SELECT phase, done_at FROM phases WHERE run_id = ? ORDER BY done_at",
+                                  (run_id,)).fetchall()
             return {
-                "run": run,
+                "run": dict(run) if run else None,
                 "phases": [dict(p) for p in phases],
-                "ledger": [{**e.__dict__, "error_class": e.error_class.value}
-                           for e in self.ledger_for_run(run_id)],
+                "ledger": [e.__dict__ for e in self.ledger_for_run(run_id)],
             }

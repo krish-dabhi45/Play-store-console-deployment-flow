@@ -29,26 +29,28 @@ def list_listings(svc, package_name: str, edit_id: str) -> list[dict]:
 
 def _is_404(exc: Exception) -> bool:
     resp = getattr(exc, "resp", None)
-    return getattr(resp, "status", None) == 404
+    return resp is not None and getattr(resp, "status", None) == 404
 
 
 def edit_alive(svc, package_name: str, edit_id: str) -> bool:
+    """True if the edit still exists on Google (not expired/committed/abandoned)."""
+    from googleapiclient.errors import HttpError
     try:
         svc.edits().get(packageName=package_name, editId=edit_id).execute()
         return True
-    except Exception as e:
-        if _is_404(e) or getattr(getattr(e, "resp", None), "status", None) == 400:
-            return False  # deleted, committed, or expired
+    except HttpError as e:
+        if _is_404(e):
+            return False
         raise
 
 
 def get_track(svc, package_name: str, edit_id: str, track: str) -> dict | None:
+    from googleapiclient.errors import HttpError
     try:
-        return svc.edits().tracks().get(
-            packageName=package_name, editId=edit_id, track=track).execute()
-    except Exception as e:
-        if _is_404(e):
-            return None  # track has no releases yet
+        return svc.edits().tracks().get(packageName=package_name, editId=edit_id, track=track).execute()
+    except HttpError as e:
+        if _is_404(e):   # a fresh app has no release on the track yet
+            return None
         raise
 
 
