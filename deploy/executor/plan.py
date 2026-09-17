@@ -1,0 +1,102 @@
+"""Deterministic diff: DeploymentSpec vs remote ObservedState -> ordered Ops
+(PRD §10A). Op order never changes; only which ops are emitted varies."""
+from __future__ import annotations
+
+import hashlib
+from dataclasses import dataclass, field
+from pathlib import Path
+
+from ..config import DeployConfig
+from ..spec import DeploymentSpec, Release
+from .client import details_to_body
+from .state import ObservedState
+
+EDIT_OP_KINDS = frozenset({"upload_bundle", "set_details", "set_listing", "set_images", "set_track"})
+
+
+def _sha256(path: str) -> str:
+    return hashlib.sha256(Path(path).read_bytes()).hexdigest()
+
+
+@dataclass
+class Op:
+    # set_data_safety | upload_bundle | set_details | set_listing | set_images | set_track | commit
+    kind: str
+    key: str   # unique phase key, e.g. "set_listing:en-US" (drives runstate skip)
+    payload: dict = field(default_factory=dict)
+    irreversible: bool = False
+
+
+@dataclass
+class Plan:
+    ops: list[Op] = field(default_factory=list)
+
+    def is_empty(self) -> bool:
+        return not self.ops
+
+    def has(self, kind: str) -> bool:
+        return any(op.kind == kind for op in self.ops)
+
+    def edit_ops(self) -> list[Op]:
+        return [op for op in self.ops if op.kind in EDIT_OP_KINDS]
+
+    def irreversible_ops(self) -> list[Op]:
+        return [op for op in self.ops if op.irreversible]
+
+
+def release_differs(observed: Release | None, desired: Release) -> bool:
+    if observed is None:
+        return True
+    return (
+        [str(v) for v in observed.version_codes] != [str(v) for v in desired.version_codes]
+        or observed.status != desired.status
+        or observed.user_fraction != desired.user_fraction
+        or observed.release_notes != desired.release_notes
+    )
+
+
+def make_plan(cfg: DeployConfig, spec: DeploymentSpec, observed: ObservedState) -> Plan:
+    ops: list[Op] = []
+
+    # No read endpoint for Data Safety -> always write-if-provided; runstate
+    # prevents a re-POST within a run. Listed first: it executes before the edit.
+    if spec.data_safety:
+        ops.append(Op("set_data_safety", "data_safety",
+                       {"data_safety": spec.data_safety}, irreversible=False))
+
+    if spec.aab_path and spec.track.release.version_codes:
+        wanted = str(spec.track.release.version_codes[0])
+        if wanted not in observed.bundle_version_codes:
+            ops.append(Op("upload_bundle", "upload_bundle",
+                           {"aab_path": spec.aab_path}, irreversible=False))
+
+    wanted_details = details_to_body(spec.details)
+    if any(observed.details.get(k, "") != v for k, v in wanted_details.items()):
+        ops.append(Op("set_details", "set_details", {"details": spec.details}))
+
+    for locale, listing in spec.listings.items():
+        if observed.listings.get(locale) != listing:
+            ops.append(Op("set_listing", f"set_listing:{locale}",
+                           {"listing": listing}, irreversible=False))
+
+    for locale, by_type in spec.images.items():
+        for image_type, paths in by_type.items():
+            if [_sha256(p) for p in paths] != observed.images.get((locale, image_type), []):
+                ops.append(Op("set_images", f"set_images:{locale}:{image_type}",
+                              {"locale": locale, "image_type": image_type, "paths": paths}))
+
+    track_name = spec.track.track
+    observed_release = observed.tracks.get(track_name)
+    if release_differs(observed_release, spec.track.release):
+        release = spec.track.release
+        irreversible = track_name == "production" or (
+            release.user_fraction is not None and release.user_fraction < 1
+        )
+        ops.append(Op("set_track", f"set_track:{track_name}",
+                       {"track": track_name, "release": release},
+                       irreversible=irreversible))
+
+    if any(op.kind in EDIT_OP_KINDS for op in ops):
+        ops.append(Op("commit", "committed", {}, irreversible=track_name == "production"))
+
+    return Plan(ops)
