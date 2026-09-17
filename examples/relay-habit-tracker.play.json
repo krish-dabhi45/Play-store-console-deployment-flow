@@ -1,0 +1,44 @@
+{
+  "app": {
+    "package_name": "bz.relay.app",
+    "default_locale": "en-US",
+    "locales": [],
+    "category": "LIFESTYLE"
+  },
+  "concept": {
+    "pitch": "A habit has a name, the days of the week it applies to, and an optional reminder time. The today screen lists only the habits due today; a tap marks one done, a swipe marks it skipped and asks for a reason from a short list. A skip does not reset the streak, a missed day does, and the habit's detail screen says which happened on which date rather than only showing the current number. The year view draws each habit as a grid of one square per day, coloured done, skipped or missed. Per habit figures show current streak, longest streak, and completion rate over the last 30 and 90 days. Reminders fire at a set time, or on arriving at a saved location. A home screen widget lists what is still due. A habit can be paused for a date range so a holiday leaves no gap in its history. Free for three habits; Pro removes the limit and adds the year view, location reminders and CSV export.",
+    "features": [],
+    "audience": "",
+    "changelog": []
+  },
+  "contact": {
+    "email": "mittalvagadiyaios@gmail.com",
+    "website": "https://beetonz.com/apps/relay/support",
+    "phone": ""
+  },
+  "urls": {
+    "privacy_policy_url": "https://mittalvagadiyapolicy.blogspot.com/2026/06/privacy-policy.html"
+  },
+  "release": {
+    "track": "internal",
+    "aab_path": "build/app-release.aab",
+    "version_codes": [1],
+    "status": "draft"
+  },
+  "data_safety": {
+    "collected": [
+      {
+        "data_type": "Other user-generated content",
+        "collected": true,
+        "shared": false,
+        "purpose": ["App functionality"],
+        "optional": false
+      }
+    ]
+  },
+  "media": {
+    "phoneScreenshots": [],
+    "icon": null,
+    "featureGraphic": null
+  }
+}
