@@ -17,7 +17,7 @@ import sys
 
 import nodriver as uc  # provides the event loop nodriver expects
 
-from .config import load_config
+from .config import ConfigError, load_config
 from .create_app import PlayConsoleError, SessionExpired, create_app
 
 
@@ -32,7 +32,11 @@ def main() -> None:
     p.add_argument("--env", default=".env", help="path to the .env file")
     a = p.parse_args()
 
-    cfg = load_config(a.env)
+    try:
+        cfg = load_config(a.env)
+    except ConfigError as e:
+        print(f"error: {e}", file=sys.stderr)
+        sys.exit(2)
     # CLI overrides .env; .env supplies the default so a bare run works.
     app_name = a.app_name or cfg.app_name
     if not app_name:

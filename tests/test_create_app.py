@@ -42,6 +42,17 @@ def test_developer_id_validation():
         raise AssertionError(f"{bad!r} should have been rejected")
 
 
+def test_missing_developer_id_gives_clean_config_error():
+    """A bare run with no PLAY_DEVELOPER_ID must raise ConfigError with the
+    operator message — never leak pydantic's 'field required' + a stack trace."""
+    import pytest
+
+    from playconsole.config import ConfigError
+
+    with pytest.raises(ConfigError, match="PLAY_DEVELOPER_ID"):
+        load_config(env_path="/nonexistent/.env")
+
+
 def test_cdp_config():
     cfg = Config(developer_id="1", cdp_port=9222)
     assert cfg.cdp_host == "127.0.0.1"   # Chrome binds the debug port here
