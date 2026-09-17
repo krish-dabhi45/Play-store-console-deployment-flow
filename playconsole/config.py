@@ -9,12 +9,18 @@ from __future__ import annotations
 import os
 from pathlib import Path
 
-from pydantic import BaseModel, field_validator
+from pydantic import BaseModel, ValidationError, field_validator
 
 try:
     from dotenv import dotenv_values
 except ImportError:  # pragma: no cover
     dotenv_values = None
+
+
+class ConfigError(RuntimeError):
+    """A bad or missing setting, phrased for the operator. Raised instead of
+    leaking pydantic's raw ValidationError, which names the internal field, not
+    the env var, and prints a stack trace the user cannot act on."""
 
 
 class Config(BaseModel):
@@ -112,4 +118,13 @@ def load_config(env_path: str = ".env") -> Config:
         "is_free": _as_bool(pick("PLAY_APP_FREE"), True),
         "service_account_json": pick("PLAY_SERVICE_ACCOUNT_JSON"),
     }
-    return Config(**{k: v for k, v in raw.items() if v is not None})
+    data = {k: v for k, v in raw.items() if v is not None}
+    # Keep developer_id even when unset, so its validator gives the real message
+    # ("set PLAY_DEVELOPER_ID …") instead of pydantic's bare "field required".
+    data.setdefault("developer_id", "")
+    try:
+        return Config(**data)
+    except ValidationError as e:
+        err = e.errors()[0]
+        msg = err["msg"].removeprefix("Value error, ")
+        raise ConfigError(msg) from None
