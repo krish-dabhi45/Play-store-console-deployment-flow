@@ -175,3 +175,31 @@ differs).
 The dedicated Chrome profile holds a live Google login — treat `secrets/` as
 credentials (git-ignored here). This automates **your own** developer account
 through the real console UI; it does not forge or bypass attestation.
+
+## Deploy pipeline (`deploy/`) — see PRD.md
+
+Runs **after** the shell exists and its first bundle has bound the package.
+
+One-time auth setup: Google Cloud Console → create a service account → download
+its JSON key to `secrets/` (`chmod 600`). Play Console → Users and permissions →
+invite the SA email with the app permissions your target track needs.
+
+```bash
+python -m deploy manufacture --input examples/relay-habit-tracker.play.json   # -> spec.json
+python -m deploy plan   --spec spec.json          # read-only diff
+python -m deploy deploy --spec spec.json [--yes]  # validate (dry run) -> commit
+python -m deploy status --run-id <id>
+python -m deploy harden --run-id <id>             # root-fix proposal + regression test
+```
+
+Manufacture runs on the ASC pipeline's NVIDIA client + repair loop (`pip install -e
+../Apps-store-connect-deployment-flow`). The LLM writes title, short/full description
+and release notes per locale; everything else is copied from the input file.
+
+**Console-only — the API has no field for these** (checked against the discovery doc):
+app category, privacy policy URL, content rating (IARC), target audience, ads
+declaration. Set them once in Play Console; production publishing is blocked without them.
+
+Exit codes: 0 ok/noop · 2 validation/data halt · 3 auth/not-found · 4 declined · 1 unexpected.
+Tests: `python -m pytest tests/deploy` (offline). Live dry run (never commits):
+`PLAY_LIVE_DRYRUN=1 PLAY_LIVE_SPEC=spec.json python -m pytest tests/deploy/test_apply_dryrun.py`.

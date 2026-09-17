@@ -4,3 +4,7 @@ screenshots/
 __pycache__/
 *.pyc
 .pytest_cache/
+
+# deploy/ run state + generated specs
+*.db
+spec.json
