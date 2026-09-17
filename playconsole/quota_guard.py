@@ -4,7 +4,7 @@ createAppV2 is rate-limited PER GOOGLE ACCOUNT, server-side: the block is HTTP 4
 with google.rpc code 8 (RESOURCE_EXHAUSTED), keyed to the developer id, and it hits
 the Play Console web UI and this tool identically. No client can raise that limit.
 The only thing under our control is not SPENDING attempts while the account is
-throttled — every attempt (and the signing/integrity retries in create_direct)
+throttled — every attempt (and the signing/integrity retries in create_app)
 refreshes Google's throttle window and lengthens the wait.
 
 So this guard records each createAppV2 outcome locally and, before the next create,

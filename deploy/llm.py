@@ -3,9 +3,8 @@
 Streams the completion, keeps `delta.content`, and drops a reasoning model's
 `delta.reasoning_content` (read off the socket to keep the connection alive,
 never returned). Retries 429 (honouring Retry-After), 5xx, and transport errors
-with exponential backoff. One api key, passed directly — the Play flow makes a
-handful of calls, so the ASC pipeline's multi-key token-bucket pool is not
-carried over.
+with exponential backoff. One API key, passed directly: manufacture makes one
+call per locale, so there is no key pool or per-minute rate limiter.
 """
 from __future__ import annotations
 

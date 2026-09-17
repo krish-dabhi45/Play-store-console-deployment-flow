@@ -1,10 +1,8 @@
 """Deterministic text machinery + the LLM repair loop for manufacture.py.
 
-Self-contained: this is the Play flow's own copy, so the pipeline ships without
-the ASC repo on the path. Only what manufacture.py uses lives here — the JSON
-parse/scrub, the field checks (length, budget, curse words, banned filler, LLM
-artifacts), the sentence-boundary trimmer, and run_agent (parse -> validate ->
-error-fed regeneration).
+Contains only what manufacture.py uses: the JSON parse/scrub, the field checks
+(length, budget, curse words, banned filler, LLM artifacts), the sentence-boundary
+trimmer, and run_agent (parse -> validate -> error-fed regeneration).
 """
 from __future__ import annotations
 

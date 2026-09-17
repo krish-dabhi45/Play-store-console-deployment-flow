@@ -27,7 +27,7 @@ def _load_spec(path: str) -> DeploymentSpec:
 
 
 def cmd_manufacture(a: argparse.Namespace) -> int:
-    from .manufacture import ManufactureError, manufacture  # lazy: pulls in asc_pipeline
+    from .manufacture import ManufactureError, manufacture  # lazy: pulls in httpx (deploy/llm.py)
 
     cfg = load_config(a.env)
     with open(a.input) as f:
