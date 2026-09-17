@@ -8,8 +8,7 @@ python-dotenv>=1.0       # read .env into a local mapping (never mutates os.envi
 google-api-python-client>=2.100   # androidpublisher v3 (edits.*, applications.dataSafety)
 google-auth>=2.20                 # service-account OAuth2
 tenacity>=8                       # transient-error retry/backoff
-# manufacture only: the ASC pipeline's NVIDIA client, repair loop and validators
--e ../Apps-store-connect-deployment-flow
+httpx>=0.27                   # manufacture only: the vendored NVIDIA NIM client (deploy/llm.py)
 
 # Test-only:
 pytest>=8                # unit tests: python -m pytest
