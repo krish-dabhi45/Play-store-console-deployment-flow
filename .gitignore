@@ -8,3 +8,4 @@ __pycache__/
 # deploy/ run state + generated specs
 *.db
 spec.json
+prd.md
