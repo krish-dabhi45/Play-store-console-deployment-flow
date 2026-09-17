@@ -20,6 +20,7 @@ service-account androidpublisher REST API — see README, "Handoff".
 """
 from __future__ import annotations
 
+import asyncio
 import json
 import re
 import time
@@ -28,6 +29,14 @@ from pathlib import Path
 
 from .cdp import ensure_relay
 from .config import Config
+
+
+class PlayConsoleError(RuntimeError):
+    pass
+
+
+class SessionExpired(PlayConsoleError):
+    """No signed-in Play Console tab — a human login is required."""
 
 _APP_ID_IN_URL = re.compile(r"/app/(\d+)/")
 _CREATE_URL = ("https://play.google.com/console/u/0/developers/{dev_id}"
@@ -51,13 +60,10 @@ _APP_NAME_SELECTORS = (
 )
 
 
-from .create_direct import PlayConsoleError, SessionExpired  # shared exception types
-
-
 _CONSOLE_URL = "https://play.google.com/console"
 
 
-async def create_app(cfg: Config, *, app_name: str, language: str | None = None,
+async def create_app(cfg: Config, *, app_name: str,
                      is_game: bool = False, is_free: bool = True) -> str:
     """Create the app record and return its numeric Play Console app id.
 
@@ -74,19 +80,12 @@ async def create_app(cfg: Config, *, app_name: str, language: str | None = None,
         raise PlayConsoleError("app_name is required")
     url = _CREATE_URL.format(dev_id=cfg.developer_id)
 
-    if cfg.attach_mode:
-        # Attach through the local relay (cdp_relay.py), which holds the one
-        # approved Chrome connection and serves /json/version, so nodriver attaches
-        # unchanged and Chrome asks "Allow remote debugging?" only when the relay
-        # starts. We open a NEW tab and, on exit, close only that tab.
-        await asyncio.to_thread(ensure_relay, cfg)
-        browser = await uc.start(host="127.0.0.1", port=cfg.relay_port)
-    else:
-        profile = Path(cfg.chrome_profile_dir).expanduser()
-        profile.mkdir(parents=True, exist_ok=True)
-        browser = await uc.start(
-            user_data_dir=str(profile), headless=cfg.headless,
-            browser_args=[f"--lang={language}"])
+    # Attach through the local relay (cdp_relay.py), which holds the one approved
+    # Chrome connection and serves /json/version, so nodriver attaches unchanged and
+    # Chrome asks "Allow remote debugging?" only when the relay starts. We open a NEW
+    # tab and, on exit, close only that tab — your other tabs are never touched.
+    await asyncio.to_thread(ensure_relay, cfg)
+    browser = await uc.start(host="127.0.0.1", port=cfg.relay_port)
 
     tab = None
     try:
@@ -95,14 +94,11 @@ async def create_app(cfg: Config, *, app_name: str, language: str | None = None,
         return await _fill_and_submit(
             tab, cfg, app_name=app_name.strip(), is_game=is_game, is_free=is_free)
     finally:
-        if cfg.attach_mode:
-            if tab is not None:
-                try:
-                    await tab.close()
-                except Exception:
-                    pass  # leaving a tab open is never worth crashing the caller
-        else:
-            browser.stop()
+        if tab is not None:
+            try:
+                await tab.close()
+            except Exception:
+                pass  # leaving a tab open is never worth crashing the caller
 
 
 async def _guard_signed_in(tab, cfg: Config) -> None:
