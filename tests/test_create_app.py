@@ -60,9 +60,11 @@ def test_cdp_config():
     assert Config(developer_id="1", cdp_port="9222").cdp_port == 9222  # pydantic coerces the .env string
     # relay-based connection knobs exist:
     assert cfg.cdp_autolaunch is True and cfg.relay_port == 9223
-    # the direct-API / launch-mode knobs were removed with that path:
-    for gone in ("headless", "default_language", "quota_cooldown", "attach_mode"):
-        assert not hasattr(cfg, gone), f"{gone} should have been removed with the direct path"
+    # the create flow reads these, so they must exist (quota_guard + language default):
+    assert cfg.default_language == "en-US" and cfg.quota_cooldown == 900.0
+    # genuinely-removed knobs from the old form/launch path:
+    for gone in ("headless", "attach_mode"):
+        assert not hasattr(cfg, gone), f"{gone} should not exist on the current Config"
 
 
 def test_json_version_closed_port():

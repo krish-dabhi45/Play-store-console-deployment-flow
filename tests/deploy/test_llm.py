@@ -34,6 +34,7 @@ def client(handler, **kw) -> NvidiaClient:
     """A client whose only outside contact is `handler`, and whose sleeps are
     recorded instead of slept (kw['sleep'] is set by the caller when it cares)."""
     kw.setdefault("sleep", _never_sleep)
+    kw.setdefault("rpm", 0)          # rate limiting off unless a test asks for it
     return NvidiaClient("test-key", "https://nim.test/v1", "vendor/model-1",
                         transport=httpx.MockTransport(handler), **kw)
 
@@ -287,6 +288,117 @@ def test_manufacture_cli_reports_an_llm_failure_instead_of_a_traceback(tmp_path,
     err = capsys.readouterr().err
     assert code == 2 and not out.exists()
     assert err.startswith("error: LLM:") and "invalid api key" in err
+
+
+# ------------------------------------------------------------------ rate limit (40 RPM)
+
+class FakeClock:
+    """A monotonic clock whose only advance is the (fake) sleeps done against it —
+    exactly what real time does, but instant and deterministic."""
+
+    def __init__(self):
+        self.t = 1000.0
+        self.slept = []
+
+    def now(self):
+        return self.t
+
+    async def sleep(self, seconds):
+        assert seconds >= 0, seconds
+        self.slept.append(round(seconds, 6))
+        self.t += seconds       # sleeping N seconds moves the clock N seconds
+
+
+def rate_client(handler, rpm, clock):
+    return NvidiaClient("k", "https://nim.test/v1", "m", rpm=rpm,
+                        transport=httpx.MockTransport(handler),
+                        sleep=clock.sleep, clock=clock.now)
+
+
+def test_first_request_immediate_then_next_is_spaced_by_the_interval():
+    """40 RPM = one request every 1.5s. First generate() sends at once (no sleep);
+    the second waits the full interval."""
+    ok = lambda r: httpx.Response(200, content=sse(content("ok")))
+    clock = FakeClock()
+    c = rate_client(ok, 40, clock)
+    try:
+        assert run(c.generate("s", "a")) == "ok"
+        assert clock.slept == []                           # first is immediate
+        assert run(c.generate("s", "b")) == "ok"
+        assert clock.slept == [1.5]                        # 60 / 40
+        assert run(c.generate("s", "c")) == "ok"
+        assert clock.slept == [1.5, 1.5]                   # steady spacing
+    finally:
+        run(c.aclose())
+
+
+def test_every_retry_attempt_counts_toward_the_rpm_cap():
+    """Retries are real requests, so each one waits out the interval too. Two 503s
+    then OK = three requests; the first is immediate, the next two are spaced."""
+    calls = []
+
+    def handler(request):
+        calls.append(1)
+        return httpx.Response(200, content=sse(content("ok"))) if len(calls) >= 3 \
+            else httpx.Response(503, content=b"busy")
+
+    clock = FakeClock()
+    # retry backoff also uses this sleep; keep it 0 so only the 1.5s spacing shows
+    c = NvidiaClient("k", "https://nim.test/v1", "m", rpm=40, retry_backoff_seconds=0.0,
+                     retry_backoff_cap_seconds=0.0, transport=httpx.MockTransport(handler),
+                     sleep=clock.sleep, clock=clock.now)
+    try:
+        assert run(c.generate("s", "u")) == "ok"
+        assert len(calls) == 3
+        assert [s for s in clock.slept if s > 0] == [1.5, 1.5]
+    finally:
+        run(c.aclose())
+
+
+def test_rpm_zero_disables_the_limiter():
+    clock = FakeClock()
+    c = rate_client(lambda r: httpx.Response(200, content=sse(content("ok"))), 0, clock)
+    try:
+        assert run(c.generate("s", "u")) == "ok"
+        assert run(c.generate("s", "u")) == "ok"
+        assert clock.slept == []                           # no spacing sleep at all
+    finally:
+        run(c.aclose())
+
+
+def test_limiter_serialises_concurrent_calls_across_locales():
+    """manufacture fans out over locales with asyncio.gather on ONE client. With
+    rpm=60 (1.0s apart), three concurrent generate() calls are serialised into three
+    requests spaced by the interval, never fired all at once."""
+    fired = []
+
+    def handler(request):
+        fired.append(json.loads(request.content)["messages"][1]["content"])
+        return httpx.Response(200, content=sse(content("ok")))
+
+    clock = FakeClock()
+
+    async def go():
+        c = rate_client(handler, 60, clock)
+        try:
+            await asyncio.gather(c.generate("s", "loc-A"), c.generate("s", "loc-B"),
+                                 c.generate("s", "loc-C"))
+        finally:
+            await c.aclose()
+
+    run(go())
+    assert sorted(fired) == ["loc-A", "loc-B", "loc-C"]         # all three sent
+    assert [s for s in clock.slept if s > 0] == [1.0, 1.0]      # two 1.0s gaps
+
+
+def test_build_llm_client_passes_rpm_from_config():
+    from deploy.config import DeployConfig
+    from deploy.manufacture import build_llm_client
+    c = build_llm_client(DeployConfig(nvidia_api_key="k", nvidia_model="m", nvidia_rpm=40))
+    try:
+        assert abs(c._rate._min_interval - 1.5) < 1e-9         # 60 / 40
+    finally:
+        run(c.aclose())
 
 
 # ------------------------------------------------------------------ timeouts

@@ -3,8 +3,17 @@
 Streams the completion, keeps `delta.content`, and drops a reasoning model's
 `delta.reasoning_content` (read off the socket to keep the connection alive,
 never returned). Retries 429 (honouring Retry-After), 5xx, and transport errors
-with exponential backoff. One API key, passed directly: manufacture makes one
-call per locale, so there is no key pool or per-minute rate limiter.
+with exponential backoff.
+
+Rate limit: the NVIDIA hosted endpoint allows up to 40 requests/minute, so the
+client spaces its own requests at least 60/`rpm` seconds apart (a proactive cap,
+in addition to honouring a 429's Retry-After). Every HTTP attempt — including
+retries — passes through the limiter, so a burst across locales cannot exceed it.
+
+Waiting for the answer: a reasoning model can think for minutes before the first
+token. Pass `request_timeout=0` (LLM_REQUEST_TIMEOUT=0) to disable the read
+timeout entirely and wait until the answer is given; the connect timeout stays
+finite so an unreachable endpoint still fails fast.
 """
 from __future__ import annotations
 
@@ -24,11 +33,42 @@ class NvidiaError(RuntimeError):
     pass
 
 
+class _RateLimiter:
+    """Spaces requests at least `min_interval` seconds apart across all callers of
+    one client (manufacture fans out over locales concurrently). The first request
+    goes immediately; each later one waits until the slot frees.
+
+    `clock` and `sleep` are injectable so the time logic is deterministic in tests:
+    a fake sleep that advances a fake clock reproduces exactly what real time does
+    (sleeping N seconds moves the clock N seconds), without the wall-clock wait."""
+
+    def __init__(self, rpm: float, sleep, clock):
+        self._min_interval = 60.0 / rpm if rpm and rpm > 0 else 0.0
+        self._sleep = sleep
+        self._clock = clock
+        self._lock = asyncio.Lock()
+        self._next_at = 0.0
+
+    async def acquire(self) -> None:
+        if self._min_interval <= 0:
+            return
+        async with self._lock:
+            now = self._clock()
+            wait = self._next_at - now
+            if wait > 0:
+                log.info("nvidia rate limit: waiting %.2fs before the next request", wait)
+                await self._sleep(wait)
+                now = self._clock()
+            self._next_at = max(now, self._next_at) + self._min_interval
+
+
 class NvidiaClient:
     def __init__(self, api_key: str, base_url: str, model: str, *, temperature: float = 0.7,
                  request_timeout: float = 180.0, max_retries: int = 4, max_tokens: int | None = None,
-                 retry_backoff_seconds: float = 2.0, retry_backoff_cap_seconds: float = 30.0,
-                 transport: httpx.BaseTransport | None = None, sleep=asyncio.sleep):
+                 rpm: float = 40, retry_backoff_seconds: float = 2.0,
+                 retry_backoff_cap_seconds: float = 30.0,
+                 transport: httpx.BaseTransport | None = None, sleep=asyncio.sleep,
+                 clock=None):
         self._api_key = api_key
         self._model = model
         self._temperature = temperature
@@ -37,6 +77,8 @@ class NvidiaClient:
         self._retry_backoff = retry_backoff_seconds
         self._retry_backoff_cap = retry_backoff_cap_seconds
         self._sleep = sleep
+        clock = clock or (lambda: asyncio.get_running_loop().time())
+        self._rate = _RateLimiter(rpm, sleep, clock)
         base = base_url.rstrip("/")
         self._url = base if base.endswith("/chat/completions") else f"{base}/chat/completions"
         # A reasoning model thinks for minutes before the first token, so a finite
@@ -66,6 +108,7 @@ class NvidiaClient:
         last_exc: Exception | None = None
         backoff = self._retry_backoff
         for attempt in range(1, self._max_retries + 1):
+            await self._rate.acquire()   # every HTTP attempt counts toward 40 RPM
             start = time.monotonic()
             try:
                 async with self._http.stream(

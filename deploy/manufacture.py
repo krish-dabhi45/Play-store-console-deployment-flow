@@ -216,7 +216,7 @@ def build_llm_client(cfg: DeployConfig) -> NvidiaClient:
     return NvidiaClient(cfg.nvidia_api_key, cfg.nvidia_base_url, cfg.nvidia_model,
                         temperature=cfg.llm_temperature_content,
                         request_timeout=cfg.llm_request_timeout,
-                        max_tokens=cfg.llm_max_tokens)
+                        max_tokens=cfg.llm_max_tokens, rpm=cfg.nvidia_rpm)
 
 
 def manufacture(cfg: DeployConfig, inp: PlayInput, client=None) -> DeploymentSpec:

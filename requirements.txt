@@ -10,3 +10,4 @@ google-api-python-client>=2.100   # androidpublisher v3 (edits.*, applications.d
 google-auth>=2.20                 # service-account OAuth2
 tenacity>=8                       # transient-error retry/backoff
 httpx>=0.27                       # manufacture: deploy/llm.py (NVIDIA NIM client)
+asyncio

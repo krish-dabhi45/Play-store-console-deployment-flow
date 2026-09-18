@@ -37,10 +37,19 @@ class Config(BaseModel):
     relay_port: int = 9223                  # local relay port (see cdp_relay.py)
     chrome_profile_dir: str = "secrets/chrome_profile"
 
-    # --- create-form timing ---
-    element_timeout: float = 15.0           # per-element wait
-    create_timeout: float = 60.0            # wait for the URL to reach /app/<id>/
-    screenshot_dir: str = "screenshots"     # failure screenshots land here
+    # --- create timing / language ---
+    default_language: str = "en-US"         # PLAY_LANGUAGE; createAppV2 default store language
+    element_timeout: float = 15.0           # per-element wait (--form)
+    create_timeout: float = 60.0            # createAppV2 + signing + integrity
+    ready_timeout: float = 30.0             # after create, poll GET apps/<id>/setup until 200
+    screenshot_dir: str = "screenshots"     # failure screenshots land here (--form)
+
+    # --- createAppV2 cooldown guard (advisory; Google's real per-account 429 limit
+    # is server-side — see quota_guard.py). Used by quota_guard.check(cfg). ---
+    create_history_file: str = "secrets/create_history.json"  # local outcome log
+    create_min_interval: float = 60.0       # min seconds between successful creates
+    quota_cooldown: float = 900.0           # base wait after a 429; doubles per consecutive 429
+    quota_cooldown_max: float = 3600.0      # cap on the escalating backoff
 
     # --- the app to create (so a filled .env needs no CLI args) ---
     app_name: str = ""                      # PLAY_APP_NAME; CLI arg overrides it
@@ -88,10 +97,15 @@ def load_config(env_path: str = ".env") -> Config:
         "approve_timeout": pick("PLAY_APPROVE_TIMEOUT"),
         "relay_port": pick("PLAY_RELAY_PORT"),
         "chrome_profile_dir": pick("PLAY_CHROME_PROFILE_DIR"),
+        "default_language": pick("PLAY_LANGUAGE"),
         "element_timeout": pick("PLAY_ELEMENT_TIMEOUT"),
         "create_timeout": pick("PLAY_CREATE_TIMEOUT"),
         "ready_timeout": pick("PLAY_READY_TIMEOUT"),
         "screenshot_dir": pick("PLAY_SCREENSHOT_DIR"),
+        "create_history_file": pick("PLAY_CREATE_HISTORY"),
+        "create_min_interval": pick("PLAY_CREATE_MIN_INTERVAL"),
+        "quota_cooldown": pick("PLAY_QUOTA_COOLDOWN"),
+        "quota_cooldown_max": pick("PLAY_QUOTA_COOLDOWN_MAX"),
         "app_name": pick("PLAY_APP_NAME"),
         "package_name": pick("PLAY_APP_PACKAGE"),
         "is_game": _as_bool(pick("PLAY_APP_GAME"), False),

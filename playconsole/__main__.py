@@ -24,6 +24,7 @@ from __future__ import annotations
 
 import argparse
 import sys
+import asyncio
 
 from .cdp import CdpError
 from .config import ConfigError, load_config
