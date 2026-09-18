@@ -27,7 +27,8 @@ def _load_spec(path: str) -> DeploymentSpec:
 
 
 def cmd_manufacture(a: argparse.Namespace) -> int:
-    from .manufacture import ManufactureError, manufacture  # lazy: pulls in asc_pipeline
+    from .llm import NvidiaError                            # lazy: pulls in httpx
+    from .manufacture import ManufactureError, manufacture
 
     cfg = load_config(a.env)
     with open(a.input) as f:
@@ -40,6 +41,11 @@ def cmd_manufacture(a: argparse.Namespace) -> int:
         return 2
     except ManufactureError as e:
         print(f"error: {e}", file=sys.stderr)
+        return 2
+    except NvidiaError as e:
+        # bad key, wrong model id, rate limit outlasting the retries, truncation:
+        # nothing was written, so this halts like any other data problem.
+        print(f"error: LLM: {e}", file=sys.stderr)
         return 2
     with open(a.out, "w") as f:
         f.write(spec.model_dump_json(indent=2))

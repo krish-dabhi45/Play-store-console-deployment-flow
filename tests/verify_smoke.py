@@ -1,11 +1,10 @@
-"""End-to-end smoke test of the REAL create_app browser helpers.
+"""End-to-end smoke test of the REAL --form browser helpers (playconsole/create_app.py).
 
-Runs the actual _find_app_name_input / _click_label / _check_all_declarations /
-_trusted_click / _wait_for_app_id / _screenshot against a controlled local form
-that has the SAME shape as the Play create page (app-name input, App/Game +
-Free/Paid labels, declaration checkboxes, a "Create app" button that navigates to
-/app/<id>/…). No Google, no login, no real app — this verifies the machinery, not
-the live selectors.
+Runs the actual --form helpers (_type_into / _click_radio / _check_all_declarations
+/ _trusted_click / _wait_for_app_id / _screenshot) against a local page with the
+same field map as the live create form (aria-labelled name + package inputs,
+labelled App/Game + Free/Paid radios, two checkboxes, a "Create app" button that
+navigates to /app/<id>/…). No Google, no login, no real app.
 
     python tests/verify_smoke.py     # prints VERIFIED ... or raises
 """
@@ -28,9 +27,11 @@ import nodriver as uc  # noqa: E402
 
 from playconsole.config import Config  # noqa: E402
 from playconsole.create_app import (  # noqa: E402
-    _check_all_declarations, _click_label, _find_app_name_input, _screenshot,
-    _trusted_click, _wait_for_app_id,
+    _APP_NAME_SELECTOR, _PACKAGE_SELECTOR, _check_all_declarations, _click_radio,
+    _create_button, _screenshot, _trusted_click, _type_into, _verify_form,
+    _wait_for_app_id,
 )
+from playconsole.create_app import PlayConsoleError  # noqa: E402
 
 
 def find_chrome() -> str:
@@ -54,9 +55,15 @@ def find_chrome() -> str:
     raise FileNotFoundError("Chrome not found; set CHROME_BINARY")
 
 FORM = b"""<!doctype html><html><body>
-<input aria-label="App name">
-<p>App</p><p>Game</p><p>Free</p><p>Paid</p>
+<input type="text" placeholder="search">
+<input type="text" aria-label="App name">
+<input type="text" aria-label="App package name">
+<div><label><input type="radio" name="t">App</label></div>
+<div><label><input type="radio" name="t">Game</label></div>
+<div><label><input type="radio" name="p">Free</label></div>
+<div><label><input type="radio" name="p">Paid</label></div>
 <input type="checkbox"><input type="checkbox">
+<h1><span>Create app</span></h1>
 <button onclick="location.href='/app/998877/app-dashboard'">Create app</button>
 </body></html>"""
 
@@ -103,14 +110,22 @@ async def run() -> None:
         browser = await uc.start(host=cfg.cdp_host, port=cfg.cdp_port)
         tab = await browser.get(f"http://127.0.0.1:{HTTP_PORT}/form.html", new_tab=True)
 
-        # 1) app-name field found + typed (verifies _find_app_name_input + send_keys)
-        name_input = await _find_app_name_input(tab, cfg)
-        await name_input.send_keys("VerifyApp")
-        assert await name_input.apply("(el) => el.value") == "VerifyApp", "name not typed"
+        # 1) name + package typed into the right fields (not the search box)
+        await _type_into(tab, cfg, _APP_NAME_SELECTOR, "VerifyApp")
+        await _type_into(tab, cfg, _PACKAGE_SELECTOR, "com.verify.app")
+        search = await tab.evaluate(
+            "document.querySelector('[placeholder=search]').value || 'EMPTY'",
+            return_by_value=True)
+        assert search == "EMPTY", f"typed into the search box: {search!r}"
 
-        # 2) radios by text (verifies _click_label + _trusted_click do not throw)
-        await _click_label(tab, cfg, "App")
-        await _click_label(tab, cfg, "Free")
+        # 2) radios chosen by their exact label, and actually selected
+        await _click_radio(tab, cfg, "App")
+        await _click_radio(tab, cfg, "Free")
+        picked = await tab.evaluate(
+            "[...document.querySelectorAll('input[type=radio]')]"
+            ".filter(r => r.checked).map(r => r.parentElement.innerText.trim()).join(',')",
+            return_by_value=True)
+        assert picked == "App,Free", f"wrong radios selected: {picked!r}"
 
         # 3) declarations (verifies _check_all_declarations actually toggles them)
         await _check_all_declarations(tab, cfg)
@@ -119,18 +134,33 @@ async def run() -> None:
             ".every(c=>c.checked)?'1':'0'", return_by_value=True)
         assert all_checked == "1", "checkboxes not all checked"
 
-        # 4) submit + app-id parse (verifies trusted click + _wait_for_app_id + regex)
-        button = await tab.find("Create app", best_match=True, timeout=cfg.element_timeout)
+        # 4) the pre-submit gate: correct state passes, a wrong radio is refused
+        await _verify_form(tab, app_name="VerifyApp", package="com.verify.app",
+                           is_game=False, is_free=True)
+        await _click_radio(tab, cfg, "Game")
+        try:
+            await _verify_form(tab, app_name="VerifyApp", package="com.verify.app",
+                               is_game=False, is_free=True)
+        except PlayConsoleError as e:
+            assert "NOT submitted" in str(e)
+        else:
+            raise AssertionError("the gate accepted Game when App was requested")
+        await _click_radio(tab, cfg, "App")
+
+        # 5) submit via the real <button>, not the "Create app" heading
+        button = await _create_button(tab, cfg)
+        assert (await button.apply("(el) => el.tagName")) == "BUTTON"
         await _trusted_click(button)
         app_id = await _wait_for_app_id(tab, cfg)
         assert app_id == "998877", f"wrong app id: {app_id!r}"
 
-        # 5) screenshot path (verifies _screenshot writes a file)
+        # 6) screenshot path (verifies _screenshot writes a file)
         shot = await _screenshot(tab, cfg)
         assert Path(shot).is_file(), f"screenshot not written: {shot}"
 
-        print(f"VERIFIED: name typed, radios clicked, {2} declarations checked, "
-              f"trusted submit → app_id={app_id}, screenshot={Path(shot).name}")
+        print(f"VERIFIED: name + package typed, App/Free selected, 2 declarations checked, "
+              f"wrong-radio gate refused, real button (not heading) submitted → "
+              f"app_id={app_id}, screenshot={Path(shot).name}")
         await tab.close()
     finally:
         chrome.terminate()

@@ -32,14 +32,15 @@ class DeployConfig(BaseModel):
     repair_attempts: int = 0
     require_approval: bool = True
 
-    # LLM — same env names and meaning as the ASC pipeline's config.
+    # LLM (manufacture only) — deploy/llm.py
     nvidia_api_key: str = ""
     nvidia_base_url: str = "https://integrate.api.nvidia.com/v1"
     nvidia_model: str = ""
-    nvidia_rpm: int = 40
     llm_temperature_content: float = 0.7
     llm_max_attempts: int = 3
     llm_request_timeout: float = 180.0      # <= 0 disables read timeout (reasoning models)
+    llm_max_tokens: int | None = None       # output-token cap; unset = the model's own
+                                            # default, which can truncate a full listing
 
     @field_validator("target_track")
     @classmethod
@@ -61,10 +62,10 @@ _ENV = {
     "nvidia_api_key": "NVIDIA_API_KEY",
     "nvidia_base_url": "NVIDIA_BASE_URL",
     "nvidia_model": "NVIDIA_MODEL",
-    "nvidia_rpm": "NVIDIA_RPM",
     "llm_temperature_content": "LLM_TEMPERATURE_CONTENT",
     "llm_max_attempts": "LLM_MAX_ATTEMPTS",
     "llm_request_timeout": "LLM_REQUEST_TIMEOUT",
+    "llm_max_tokens": "LLM_MAX_TOKENS",
 }
 
 

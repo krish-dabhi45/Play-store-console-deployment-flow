@@ -1,0 +1,150 @@
+"""NVIDIA NIM client (OpenAI-compatible chat completions), self-contained.
+
+Streams the completion, keeps `delta.content`, and drops a reasoning model's
+`delta.reasoning_content` (read off the socket to keep the connection alive,
+never returned). Retries 429 (honouring Retry-After), 5xx, and transport errors
+with exponential backoff. One API key, passed directly: manufacture makes one
+call per locale, so there is no key pool or per-minute rate limiter.
+"""
+from __future__ import annotations
+
+import asyncio
+import json
+import logging
+import time
+
+import httpx
+
+log = logging.getLogger(__name__)
+
+_SERVER_ERRORS = frozenset({500, 502, 503, 504})
+
+
+class NvidiaError(RuntimeError):
+    pass
+
+
+class NvidiaClient:
+    def __init__(self, api_key: str, base_url: str, model: str, *, temperature: float = 0.7,
+                 request_timeout: float = 180.0, max_retries: int = 4, max_tokens: int | None = None,
+                 retry_backoff_seconds: float = 2.0, retry_backoff_cap_seconds: float = 30.0,
+                 transport: httpx.BaseTransport | None = None, sleep=asyncio.sleep):
+        self._api_key = api_key
+        self._model = model
+        self._temperature = temperature
+        self._max_retries = max_retries
+        self._max_tokens = max_tokens
+        self._retry_backoff = retry_backoff_seconds
+        self._retry_backoff_cap = retry_backoff_cap_seconds
+        self._sleep = sleep
+        base = base_url.rstrip("/")
+        self._url = base if base.endswith("/chat/completions") else f"{base}/chat/completions"
+        # A reasoning model thinks for minutes before the first token, so a finite
+        # read timeout aborts every attempt. <= 0 disables read/write/pool waits;
+        # connect stays finite so an unreachable endpoint still fails fast.
+        rw = None if request_timeout <= 0 else request_timeout
+        self._http = httpx.AsyncClient(transport=transport,
+                                       timeout=httpx.Timeout(connect=15.0, read=rw, write=rw, pool=rw))
+
+    async def aclose(self) -> None:
+        await self._http.aclose()
+
+    async def generate(self, system_prompt: str, user_prompt: str,
+                       repair_feedback: str | None = None, temperature: float | None = None) -> str:
+        if repair_feedback:
+            user_prompt = f"{user_prompt}\n\nYour previous output was rejected: {repair_feedback}. Fix it."
+        body = {
+            "model": self._model,
+            "messages": [{"role": "system", "content": system_prompt},
+                         {"role": "user", "content": user_prompt}],
+            "temperature": self._temperature if temperature is None else temperature,
+            "stream": True,
+        }
+        if self._max_tokens is not None:
+            body["max_tokens"] = self._max_tokens
+
+        last_exc: Exception | None = None
+        backoff = self._retry_backoff
+        for attempt in range(1, self._max_retries + 1):
+            start = time.monotonic()
+            try:
+                async with self._http.stream(
+                    "POST", self._url, json=body,
+                    headers={"Authorization": f"Bearer {self._api_key}"},
+                ) as r:
+                    if r.status_code == 429:
+                        await r.aclose()
+                        retry_after = r.headers.get("Retry-After")
+                        last_exc = NvidiaError("429 rate limited")
+                        wait = float(retry_after) if retry_after else backoff
+                        log.warning("nvidia 429, attempt %d/%d, waiting %.1fs", attempt,
+                                    self._max_retries, wait)
+                        if attempt < self._max_retries:
+                            await self._sleep(wait)
+                            backoff = min(backoff * 2, self._retry_backoff_cap)
+                        continue
+                    if r.status_code in _SERVER_ERRORS:
+                        text = (await r.aread())[:200]
+                        last_exc = NvidiaError(f"NVIDIA {r.status_code}: {text!r}")
+                        log.warning("nvidia %d, attempt %d/%d", r.status_code, attempt, self._max_retries)
+                        if attempt < self._max_retries:
+                            await self._sleep(backoff)
+                            backoff = min(backoff * 2, self._retry_backoff_cap)
+                        continue
+                    if r.status_code >= 400:
+                        text = (await r.aread())[:200]
+                        raise NvidiaError(f"NVIDIA {r.status_code}: {text!r}")
+                    content = await self._collect_stream(r)
+                    log.info("nvidia ok, attempt %d/%d (%.1fs)", attempt, self._max_retries,
+                             time.monotonic() - start)
+                    return content
+            except (httpx.UnsupportedProtocol, httpx.InvalidURL) as e:
+                raise NvidiaError(
+                    "NVIDIA_BASE_URL is not a usable endpoint URL (missing http:// or https://), "
+                    "so no request was sent. Fix NVIDIA_BASE_URL.") from e
+            except httpx.TransportError as e:
+                last_exc = e
+                log.warning("nvidia transport error, attempt %d/%d: %r", attempt, self._max_retries, e)
+                if attempt < self._max_retries:
+                    await self._sleep(backoff)
+                    backoff = min(backoff * 2, self._retry_backoff_cap)
+                continue
+        raise NvidiaError(f"exhausted {self._max_retries} attempts: {last_exc!r}") from last_exc
+
+    @staticmethod
+    async def _collect_stream(r: httpx.Response) -> str:
+        """Reassemble an OpenAI-compatible SSE stream (`data: {...}` lines,
+        terminated by `data: [DONE]`). Keeps `delta.content`; a reasoning model's
+        `delta.reasoning_content` is read and dropped, never returned.
+
+        `finish_reason: length` means the model hit its output-token limit, so the
+        answer is cut off mid-JSON. That is reported here: otherwise it reaches the
+        repair loop as "output was not valid JSON", which re-asks for the same
+        too-long answer until the attempts run out."""
+        chunks: list[str] = []
+        finish_reason = None
+        async for line in r.aiter_lines():
+            if not line.startswith("data:"):
+                continue
+            payload = line[len("data:"):].strip()
+            if payload == "[DONE]":
+                break
+            try:
+                choices = json.loads(payload)["choices"]
+            except (json.JSONDecodeError, KeyError) as e:
+                raise NvidiaError(f"unexpected stream chunk shape: {payload[:200]}") from e
+            if not choices:
+                continue  # terminal usage chunk carries "choices": []
+            finish_reason = choices[0].get("finish_reason") or finish_reason
+            piece = choices[0].get("delta", {}).get("content")
+            if piece:
+                chunks.append(piece)
+        text = "".join(chunks).strip()
+        if finish_reason == "length":
+            raise NvidiaError(
+                f"the model stopped at its output-token limit (finish_reason=length) after "
+                f"{len(text)} characters, so the answer is truncated. Raise LLM_MAX_TOKENS "
+                f"(a full listing needs room for a 4000-character description).")
+        if not text:
+            raise NvidiaError("empty streamed completion")
+        return text

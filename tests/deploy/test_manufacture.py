@@ -1,6 +1,6 @@
-"""Manufacture end-to-end on the ASC pipeline's REAL repair loop + JSON parser,
-with a scripted LLM in place of NVIDIA. Every prompt and every rejection fed
-back to the model is asserted — no network, no key."""
+"""Manufacture end-to-end on the repair loop + JSON parser in
+deploy/listing_text.py, with a scripted LLM in place of NVIDIA. Every prompt
+and every rejection fed back to the model is asserted — no network, no key."""
 import json
 from pathlib import Path
 
@@ -33,7 +33,7 @@ GOOD = {"title": "Relay: Habit Tracker Streaks",
 
 
 class ScriptedLLM:
-    """Implements asc_pipeline's LLMClient protocol; replays answers in order."""
+    """Implements listing_text.LLMClient; replays answers in order."""
 
     def __init__(self, *answers):
         self.answers = list(answers)
@@ -63,7 +63,7 @@ def test_example_input_manufactures_full_spec(cfg, inp):
     llm = ScriptedLLM(GOOD)
     spec = manufacture(cfg, inp, client=llm)
 
-    # LLM prose, exactly as answered (after asc's scrub), newlines intact
+    # LLM prose, exactly as answered (after listing_text.scrub), newlines intact
     listing = spec.listings["en-US"]
     assert (listing.title, listing.short_description) == (GOOD["title"], GOOD["shortDescription"])
     assert listing.full_description == DESCRIPTION
@@ -99,7 +99,7 @@ def test_repair_loop_feeds_back_exact_violations_then_accepts(cfg, inp):
     fb = llm.calls[1]["feedback"]
     assert "listing.title" in fb and "30" in fb                  # length, field named
     assert "'Best'" in fb                                         # Play promo-term rule
-    assert "seamless" in fb                                       # ASC banned-filler rule
+    assert "seamless" in fb                                       # banned-filler rule (listing_text.check_banned_words)
 
 
 def test_invented_release_notes_are_rejected(cfg, inp):
