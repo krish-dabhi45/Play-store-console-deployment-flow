@@ -13,12 +13,13 @@ safety) can be pushed in the same run, or later to an existing app with --app-id
 
 Checks the package with the console's availability call, then calls createAppV2 +
 Play App Signing + Play Integrity inside your signed-in Chrome, then waits until
-the app's dashboard data loads (GET apps/<id>/setup → 200). --form fills in the
-real form instead. See GUIDE.md for the exact requests.
+the app's dashboard data loads (GET apps/<id>/setup → 200). Apps are created as
+App + Free (the only captured createAppV2 shape). See GUIDE.md for the exact
+requests.
 
 Exit codes: 0 ready (id on stdout) · 3 created but not fully ready (id on stdout)
 · 1 not created, or "MAY have been created" (read the message) · 2 config /
-Chrome / sign-in problem · 4 refused by the local cooldown guard (nothing sent).
+Chrome / sign-in problem · 4 refused by the local quota guard (nothing sent).
 """
 from __future__ import annotations
 
@@ -35,7 +36,6 @@ from .create_app import (
     SessionExpired,
     SetupIncomplete,
     create_app_direct,
-    create_app_form,
     dashboard_url,
 )
 
@@ -48,15 +48,11 @@ def main() -> None:
     p.add_argument("--package",
                    help="package name, e.g. com.me.app (else PLAY_APP_PACKAGE from .env; "
                         "required)")
-    p.add_argument("--game", action="store_true", help="register as a game (overrides .env)")
-    p.add_argument("--paid", action="store_true", help="paid app (overrides .env)")
     p.add_argument("--language", help="default language, e.g. en-US (overrides .env)")
-    p.add_argument("--form", action="store_true",
-                   help="fill in the real create form instead of calling the "
-                        "endpoints directly (fallback; supports --game/--paid)")
     p.add_argument("--force", action="store_true",
-                   help="skip the local quota cooldown guard (use only if you know "
-                        "the per-account createAppV2 quota has reset)")
+                   help="skip the local quota guard (5 creates/day, 7-day lockout "
+                        "after a 429); use only if you know the per-account "
+                        "createAppV2 quota has reset")
     p.add_argument("--env", default=".env", help="path to the .env file")
     c = p.add_argument_group("app content (pushed after create, or to --app-id)")
     c.add_argument("--app-id", help="existing app id: skip the create, only push content")
@@ -143,21 +139,13 @@ def main() -> None:
               ".env", file=sys.stderr)
         sys.exit(2)
     package = a.package or cfg.package_name
-    is_game = a.game or cfg.is_game
-    is_free = cfg.is_free and not a.paid
     # Content values are validated here, before the create, so a typo cannot leave a
     # created app with its content half-pushed.
     _validate_content(a)
     try:
-        if a.form:
-            import nodriver as uc
-            app_id = uc.loop().run_until_complete(create_app_form(
-                cfg, app_name=app_name, package=package, language=a.language,
-                is_game=is_game, is_free=is_free, force=a.force))
-        else:
-            app_id = asyncio.run(create_app_direct(
-                cfg, app_name=app_name, language=a.language, package=package,
-                is_game=is_game, is_free=is_free, force=a.force))
+        app_id = asyncio.run(create_app_direct(
+            cfg, app_name=app_name, language=a.language, package=package,
+            force=a.force))
     except QuotaCooldown as e:
         # Refused locally BEFORE contacting Google — no attempt was spent, no app
         # created. Exit 4 so callers can tell a self-imposed cooldown from a real

@@ -19,8 +19,9 @@ APP = "4973645392773652346"
 REF = {"1": {"1": "7882276190389985202"}, "2": {"1": APP}}
 
 
-def _capture(monkeypatch_target, coro_factory, results=None):
-    """Run a writer with console_rpc replaced; return the calls it made."""
+def _push(writes, results=None):
+    """Run push_all with console_rpc replaced; return the calls it made. Used only
+    where the test is about push_all itself — a body check just calls write_*."""
     calls = []
 
     async def fake_rpc(cfg, cs, **kw):
@@ -29,39 +30,39 @@ def _capture(monkeypatch_target, coro_factory, results=None):
     orig = ac.console_rpc
     ac.console_rpc = fake_rpc
     try:
-        asyncio.run(coro_factory())
+        asyncio.run(ac.push_all(CFG, writes))
     finally:
         ac.console_rpc = orig
     return calls
 
 
 def test_privacy_policy_request_matches_capture():
-    (c,) = _capture(ac, lambda: ac.set_privacy_policy(CFG, APP, " https://x.com/p "))
+    _, c = ac.write_privacy_policy(CFG, APP, " https://x.com/p ")
     assert c["url"].endswith(f"/apps/{APP}/privacyPolicy")
     assert c["query"] == "&%24httpMethod=PATCH&updateMask.paths=url"
     assert c["body"] == {"1": "https://x.com/p"}
 
 
 def test_ads_request_matches_capture():
-    (no,) = _capture(ac, lambda: ac.set_ads_declaration(CFG, APP, False))
-    (yes,) = _capture(ac, lambda: ac.set_ads_declaration(CFG, APP, True))
+    _, no = ac.write_ads_declaration(CFG, APP, False)
+    _, yes = ac.write_ads_declaration(CFG, APP, True)
     assert no["body"] == {"1": 1} and yes["body"] == {"1": 2}
     assert no["query"] == "&%24httpMethod=PATCH&updateMask.paths=developer_declaration"
     assert no["url"].endswith("/adsDeclaration")
 
 
 def test_category_and_contact_requests_match_capture():
-    (c,) = _capture(ac, lambda: ac.set_category(CFG, APP, "lifestyle"))
+    _, c = ac.write_category(CFG, APP, "lifestyle")
     assert c["url"].endswith("/storesettings")
     assert c["query"] == "&%24httpMethod=PATCH&updateMask.paths=app_category"
     assert c["body"] == {"1": REF, "3": {"1": 9}}
-    (k,) = _capture(ac, lambda: ac.set_contact(CFG, APP, email="a@b.co", website="https://b.co"))
+    _, k = ac.write_contact(CFG, APP, email="a@b.co", website="https://b.co")
     assert k["query"] == "&%24httpMethod=PATCH&updateMask.paths=app_contact_information"
     assert k["body"] == {"1": REF, "4": {"1": "a@b.co", "3": "https://b.co"}}
 
 
 def test_target_audience_request_matches_capture():
-    (c,) = _capture(ac, lambda: ac.set_target_audience(CFG, APP, ["18+", "16-17", "16_17"]))
+    _, c = ac.write_target_audience(CFG, APP, ["18+", "16-17", "16_17"])
     assert c["url"].endswith("/targetAudienceContent")
     assert c["query"] == ("&%24httpMethod=PATCH&updateMask.paths=age_screen_present"
                           "&updateMask.paths=certified_ad_network&updateMask.paths=children_laws_compliance"
@@ -71,7 +72,7 @@ def test_target_audience_request_matches_capture():
 
 
 def test_data_safety_request_matches_capture():
-    (c,) = _capture(ac, lambda: ac.declare_no_data_collection(CFG, APP))
+    _, c = ac.write_no_data_collection(CFG, APP)
     assert c["url"].endswith(f"/apps/{APP}/declarations/POLICY_DECLARATION_ID_PSL")
     assert c["query"] == "&%24httpMethod=PATCH"
     assert c["body"] == {"1": {"1": REF, "2": 3}, "2": [{"1": 5, "9": {"1": False}}], "5": False}
@@ -93,24 +94,70 @@ def test_access_financial_health_requests_match_capture():
     assert g["body"] == {"1": {"1": REF, "2": 10}, "2": [{"1": 78, "9": {"1": False}}], "5": False}
 
 
-def test_validation_refuses_before_any_call():
-    for coro in (lambda: ac.set_privacy_policy(CFG, APP, "x.com/p"),
-                 lambda: ac.set_category(CFG, APP, "GAMES"),
-                 lambda: ac.set_contact(CFG, APP, email="nope"),
-                 lambda: ac.set_contact(CFG, APP, email="a@b.co", website="b.co"),
-                 lambda: ac.set_target_audience(CFG, APP, []),
-                 lambda: ac.set_target_audience(CFG, APP, ["9_12"]),
-                 lambda: ac.set_target_audience(CFG, APP, ["adults"])):
+def test_validation_refuses_while_building_the_request():
+    """write_* validates as it builds, so a bad value raises before push_all is
+    ever reached — there is nothing to send."""
+    for build in (lambda: ac.write_privacy_policy(CFG, APP, "x.com/p"),
+                  lambda: ac.write_category(CFG, APP, "GAMES"),
+                  lambda: ac.write_contact(CFG, APP, email="nope"),
+                  lambda: ac.write_contact(CFG, APP, email="a@b.co", website="b.co"),
+                  lambda: ac.write_target_audience(CFG, APP, []),
+                  lambda: ac.write_target_audience(CFG, APP, ["9_12"]),
+                  lambda: ac.write_target_audience(CFG, APP, ["adults"])):
         try:
-            calls = _capture(ac, coro)
+            built = build()
         except PlayConsoleError:
             continue
-        raise AssertionError(f"should have been refused, but sent {calls}")
+        raise AssertionError(f"should have been refused, but built {built}")
+
+
+def test_push_all_sends_writes_in_order_and_reports_progress():
+    """The shape production uses (__main__._push_content): build write_* tuples,
+    hand the list to push_all. One tab, one call per write, original order."""
+    writes = [ac.write_privacy_policy(CFG, APP, "https://x.com/p"),
+              ac.write_ads_declaration(CFG, APP, False),
+              ac.write_category(CFG, APP, "lifestyle")]
+    done = []
+    calls = []
+
+    async def fake_rpc(cfg, cs, **kw):
+        calls.extend(cs)
+        return [(200, "{}")] * len(cs)
+    orig = ac.console_rpc
+    ac.console_rpc = fake_rpc
+    try:
+        asyncio.run(ac.push_all(CFG, writes, progress=done.append))
+    finally:
+        ac.console_rpc = orig
+    assert [c["url"].rsplit("/", 1)[-1] for c in calls] == [
+        "privacyPolicy", "adsDeclaration", "storesettings"]
+    assert done == [name for name, _ in writes]
+
+
+def test_push_all_stops_at_the_first_failure():
+    """A later write must not be reported as pushed when an earlier one failed."""
+    done = []
+    writes = [ac.write_ads_declaration(CFG, APP, False),
+              ac.write_category(CFG, APP, "lifestyle")]
+
+    async def fake_rpc(cfg, cs, **kw):
+        return [(403, '{"1":7,"2":"denied"}'), (200, "{}")]
+    orig = ac.console_rpc
+    ac.console_rpc = fake_rpc
+    try:
+        asyncio.run(ac.push_all(CFG, writes, progress=done.append))
+    except PlayConsoleError as e:
+        assert "HTTP 403" in str(e)
+    else:
+        raise AssertionError("a 403 on the first write must raise")
+    finally:
+        ac.console_rpc = orig
+    assert done == [], "nothing may be reported as pushed once a write failed"
 
 
 def test_non_200_is_an_error_with_the_body():
     try:
-        _capture(ac, lambda: ac.set_ads_declaration(CFG, APP, True), results=[(403, '{"1":7,"2":"no"}')])
+        _push([ac.write_ads_declaration(CFG, APP, True)], results=[(403, '{"1":7,"2":"no"}')])
     except PlayConsoleError as e:
         assert "HTTP 403" in str(e) and '"2":"no"' in str(e)
     else:

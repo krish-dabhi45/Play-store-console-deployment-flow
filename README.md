@@ -28,7 +28,9 @@ Requirements checked before anything is sent:
   `com.mycompany.myapp` — 2+ dot-separated parts, each starting with a letter,
   only letters/digits/`_`, ≤ 150 characters. The console's availability check
   (call 0 below) must then accept it.
-- **App + Free only** in the default path — `--game` / `--paid` need `--form`.
+- **App + Free only.** Field 4 (appType) is always `1` and field 5 (paid) always
+  `false` — the only shape captured from the real console. There is no Game/Paid
+  option, because sending an uncaptured enum on an irreversible create is a guess.
 
 ## What the create does on the wire
 
@@ -101,18 +103,28 @@ questionnaire — see GUIDE.md §5.1 before using them.
 |---|---|
 | `0` | created and ready — app id on stdout |
 | `3` | created, but signing / integrity / dashboard check did not succeed in time — app id on stdout; **do not re-run** (it would create a second app) |
-| `1` | not created (invalid name/package, package not available, Game/Paid without `--form`, Google rejected it, `--form` pre-submit check failed), **or** the message says "MAY have been created" — check the console app list before re-running |
+| `1` | not created (invalid name/package, package not available, Google rejected it), **or** the message says "MAY have been created" — check the console app list before re-running |
 | `2` | `.env` / Chrome / sign-in problem, nothing sent |
-| `4` | local cooldown guard refused, nothing sent (`--force` skips it) |
+| `4` | local quota guard refused, nothing sent (`--force` skips it) |
 
 ## Rate limit
 
 Google limits `createAppV2` per account (`HTTP 429 RESOURCE_EXHAUSTED`); the console's
-web form hits the same limit and each attempt while limited extends it. The tool
-logs its creates in `secrets/create_history.json` and refuses (exit `4`) within
-`PLAY_CREATE_MIN_INTERVAL` (60 s) of a success, or within `PLAY_QUOTA_COOLDOWN`
-(900 s, doubling per consecutive 429, max `PLAY_QUOTA_COOLDOWN_MAX` 3600 s) of a 429.
-Apps created by people in the console are not in that log.
+web form hits the same limit, and each attempt made while limited extends it.
+
+The tool logs its own creates in `secrets/create_history.json` and refuses locally
+(exit `4`, nothing sent to Chrome or Google) on either of two fixed rules:
+
+| Rule | Refuses when | Until |
+|---|---|---|
+| **5 per day** | 5 successful creates already fall in the last 24 hours | the oldest of those 5 turns 24 h old |
+| **7-day lockout** | `createAppV2` answered `429` in the last 7 days | 7 days after that 429 |
+
+The longer wait applies, and the error names which rule fired and the exact
+clock time it clears. Both numbers are constants in
+[`playconsole/quota_guard.py`](playconsole/quota_guard.py) — deliberately **not**
+settings, since no `.env` can widen a limit Google enforces server-side. `--force`
+skips both. Apps created by people in the console are not in that log.
 
 ## Handoff to `deploy/`
 
@@ -121,20 +133,10 @@ Signing is enrolled and license checking is on. Build your AAB with
 `applicationId` equal to that package and upload it with the service-account
 automation (`PLAY_SERVICE_ACCOUNT_JSON`); the create step never reads that key.
 
-## `--form`
-
-`python -m playconsole "My App" --package com.me.app --form [--game] [--paid]`
-fills in the live create form in a new tab instead (fields located by
-`aria-label` and exact radio labels), reads the whole form back and refuses to
-submit on any mismatch, clicks the real `<button>` "Create app", and returns the id
-from the `/app/<id>/` URL. The console then runs calls 0–3 itself. It ignores
-`--language` (the form keeps its default) and does not run call 4. Verified
-2026-09-17 on the live form with App + Free and all writes intercepted; Game/Paid
-not run live.
-
 ## Not supported
 
-- Game / Paid in the default path (the Game value of field 4 is not captured) — use `--form`.
+- Game / Paid — the Game value of field 4 was never captured. Record a real
+  Game or Paid create with `python -m playconsole.capture` to add it.
 - Declarations other than "none / no", content-rating answers other than "all No",
   target age bands under 13, the full Data-safety questionnaire (GUIDE.md §5.1).
 - Starting Chrome (you start it; see GUIDE.md §3).
@@ -153,19 +155,17 @@ To see what the current form sends:
 - To capture without creating an app, intercept `*clients6.google.com*` with
   Chrome's `Fetch` domain and answer the write calls with `Fetch.fulfillRequest`
   (method described in GUIDE.md, "Testing").
-- The `--form` field map is above `create_app_form()` in the same file.
 
 ## Tests
 
 ```bash
 python -m pytest tests/                       # unit tests (create, app content, deploy, LLM), no network
-python tests/verify_smoke.py                  # --form helpers in a throwaway headless Chrome
 python tests/verify_llm_smoke.py              # real `deploy manufacture` against a local NIM server
 ```
 
-All pass (2026-09-17). No test sends a request to Google (tests that reach the
-Chrome connection stub it out). The only full test of the default path is creating
-a throwaway app — see GUIDE.md, "Testing".
+All pass. No test sends a request to Google (tests that reach the Chrome connection
+stub it out). The only full test of the create path is creating a throwaway app —
+see GUIDE.md, "Testing".
 
 ## Security
 

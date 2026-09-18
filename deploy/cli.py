@@ -15,7 +15,7 @@ from .executor.apply import PreconditionError, deploy as run_deploy
 from .executor.plan import make_plan
 from .executor.state import get_state
 from .gate import Halt
-from .harden import propose_for_run
+from .harden import _ROOT_FIXABLE, propose_for_run
 from .runstate import RunStateStore
 from .spec import DeploymentSpec, PlayInput
 from .validate import ValidationHalt, validate_spec
@@ -69,10 +69,15 @@ def cmd_plan(a: argparse.Namespace) -> int:
     try:
         observed = get_state(svc, spec)
     except Exception as e:
-        if classify(e).error_class == ErrorClass.NOT_FOUND:
+        classified = classify(e)
+        if classified.error_class == ErrorClass.NOT_FOUND:
             print("error: NOT_FOUND — run `python -m playconsole` first", file=sys.stderr)
             return 3
-        raise
+        if classified.error_class == ErrorClass.AUTH:
+            print(f"error: AUTH: {e}", file=sys.stderr)
+            return 3
+        print(f"error: {e}", file=sys.stderr)
+        return 1
     plan = make_plan(cfg, spec, observed)
     client.delete_edit(svc, spec.package_name, observed.edit_id)  # plan is read-only
 
@@ -129,15 +134,22 @@ def cmd_harden(a: argparse.Namespace) -> int:
     cfg = load_config(a.env)
     store = RunStateStore(cfg.db_path)
     entries = store.ledger_for_run(a.run_id)
-    proposals = propose_for_run(entries, store.get_spec_json(a.run_id) or "{}")
-    if not proposals:
+    fixable = [e for e in entries if e.error_class in _ROOT_FIXABLE]
+    if not fixable:
         print("no root-fixable ledger entries for this run")
         return 0
-    for p in proposals:
-        print(f"--- target: {p.target} ---")
-        print(f"change: {p.change}")
-        print(f"rationale: {p.rationale}")
-        print(p.test)
+    # Print the proposal and the ledger entry behind it; the regression test is
+    # written by hand, against the spec JSON below.
+    for entry, prop in zip(fixable, propose_for_run(fixable)):
+        print(f"--- target: {prop.target} ---")
+        print(f"change: {prop.change}")
+        print(f"rationale: {prop.rationale}")
+        print(f"ledger entry #{entry.id} ({entry.error_class.value}) at {entry.ts}")
+        print(f"  http_status: {entry.http_status}")
+        print(f"  field:       {entry.field}")
+        print(f"  op_key:      {entry.op_key}")
+        print(f"  raw_detail:  {entry.raw_detail}")
+    print(f"\nspec deployed by this run:\n{store.get_spec_json(a.run_id) or '{}'}")
     return 0
 
 

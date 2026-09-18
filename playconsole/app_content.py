@@ -266,35 +266,6 @@ async def push_all(cfg: Config, writes: list[tuple[str, dict]], progress=None) -
             progress(name)
 
 
-async def _send_one(cfg: Config, write: tuple[str, dict]) -> None:
-    await push_all(cfg, [write])
-
-
-async def set_privacy_policy(cfg: Config, app_id: str, url: str) -> None:
-    await _send_one(cfg, write_privacy_policy(cfg, app_id, url))
-
-
-async def set_ads_declaration(cfg: Config, app_id: str, contains_ads: bool) -> None:
-    await _send_one(cfg, write_ads_declaration(cfg, app_id, contains_ads))
-
-
-async def set_category(cfg: Config, app_id: str, category: str) -> None:
-    await _send_one(cfg, write_category(cfg, app_id, category))
-
-
-async def set_contact(cfg: Config, app_id: str, *, email: str, phone: str = "",
-                      website: str = "") -> None:
-    await _send_one(cfg, write_contact(cfg, app_id, email=email, phone=phone, website=website))
-
-
-async def set_target_audience(cfg: Config, app_id: str, age_bands: list[str]) -> None:
-    await _send_one(cfg, write_target_audience(cfg, app_id, age_bands))
-
-
-async def declare_no_data_collection(cfg: Config, app_id: str) -> None:
-    await _send_one(cfg, write_no_data_collection(cfg, app_id))
-
-
 # ------------------------------------------------------------------ reads
 
 def decode_proto(b: bytes) -> list[tuple[int, object]]:

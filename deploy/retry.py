@@ -1,24 +1,27 @@
 """Deterministic retry/backoff for transient store errors (PRD §12)."""
 from __future__ import annotations
 
+import time
 from typing import Callable, TypeVar
-
-from tenacity import retry, retry_if_exception, stop_after_attempt, wait_exponential
 
 from .errors import is_transient
 
 T = TypeVar("T")
 
 
-def make_retrying(max_retries: int, backoff_cap_s: float):
-    return retry(
-        wait=wait_exponential(multiplier=1, max=backoff_cap_s),
-        stop=stop_after_attempt(max_retries),
-        retry=retry_if_exception(is_transient),
-        reraise=True,
-    )
+def with_retry(fn: Callable[[], T], max_retries: int, backoff_cap_s: float,
+               sleep=time.sleep) -> T:
+    """Call fn(), retrying ONLY on transient errors (errors.is_transient).
 
-
-def with_retry(fn: Callable[[], T], max_retries: int, backoff_cap_s: float) -> T:
-    """Call fn(), retrying with exponential backoff only on TRANSIENT errors."""
-    return make_retrying(max_retries, backoff_cap_s)(fn)()
+    `max_retries` counts total attempts, not extra ones. Backoff before attempt n
+    is 2**(n-1) seconds — 1, 2, 4, 8 … — capped at `backoff_cap_s`. The last
+    attempt's exception propagates unchanged; a non-transient error propagates
+    immediately, without a second call."""
+    for attempt in range(1, max_retries + 1):
+        try:
+            return fn()
+        except Exception as exc:
+            if attempt == max_retries or not is_transient(exc):
+                raise
+            sleep(min(2 ** (attempt - 1), backoff_cap_s))
+    raise AssertionError("unreachable: max_retries must be >= 1")

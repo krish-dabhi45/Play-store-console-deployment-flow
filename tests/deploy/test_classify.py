@@ -32,6 +32,15 @@ def test_unknown_exception_is_novel():
     assert classify(ValueError("boom")).error_class == ErrorClass.NOVEL
 
 
+def test_service_account_refresh_error_is_auth():
+    # A bad/deleted/unauthorized SA key fails at token refresh with a
+    # GoogleAuthError (RefreshError), never an HttpError. It must classify as
+    # AUTH so plan/deploy report it and exit 3, not crash as NOVEL.
+    from google.auth.exceptions import RefreshError
+    exc = RefreshError("invalid_grant: Invalid grant: account not found")
+    assert classify(exc).error_class == ErrorClass.AUTH
+
+
 def test_google_field_detail_is_extracted():
     c = classify(http_error(400, "title too long", field="listing.title"))
     assert c.error_class == ErrorClass.DATA_REJECTED

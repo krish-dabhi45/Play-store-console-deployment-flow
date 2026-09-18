@@ -24,7 +24,6 @@ from .listing_text import (
     check_budget_use,
     check_char_limit,
     check_curse_words,
-    check_llm_noise,
     fit_text_to_char_limit,
     run_agent,
 )
@@ -151,7 +150,6 @@ def validate_listing(data, inp: PlayInput) -> tuple[dict, list[Finding]]:
         findings += check_char_limit(field, data[key], cap)
         findings += check_curse_words(field, data[key])
         findings += check_banned_words(field, data[key])
-        findings += check_llm_noise(field, data[key])
         if key in _FLOORS and key not in trimmed and data[key].strip():
             findings += check_budget_use(field, data[key], _FLOORS[key], cap)
     findings += [Finding("listing.title", e.code, e.message) for e in title_rules(data["title"])]

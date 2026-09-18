@@ -183,18 +183,6 @@ def root(word: str) -> str:
     return w[:-1] if len(w) > 3 and w.endswith("e") else w
 
 
-def check_llm_noise(field: str, text: str) -> Findings:
-    """Backstop: fires only if a value reached the gate unscrubbed (built after
-    parse time). scrub is idempotent, so the normal path is always empty."""
-    if not isinstance(text, str) or not text:
-        return []
-    if scrub(text, multiline=field.rsplit(".", 1)[-1] in MULTILINE_FIELDS) != text:
-        return [Finding(field, "llm_noise",
-                        "contains model artifacts (em-dash, smart quotes, control tokens, "
-                        "or stray whitespace) that must be scrubbed before push")]
-    return []
-
-
 BANNED_FILLER = (
     "seamless seamlessly effortless effortlessly elevate unleash unlock empower "
     "revolutionary revolutionize robust powerful intuitive").split()

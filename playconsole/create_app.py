@@ -1,12 +1,8 @@
-"""Create a new Play Console app, two ways:
+"""Create a new Play Console app.
 
-  create_app_direct()  default: calls the console's own endpoints (calls 0-4 below)
-                       from a tab of your signed-in Chrome.
-  create_app_form()    --form: fills in the real create form, so the console runs
-                       calls 0-3 itself (field map above create_app_form).
-
-Both attach to your Chrome through the local relay (cdp_relay.py); neither ever
-starts Chrome.
+create_app_direct() is the only path: it calls the console's own endpoints
+(calls 0-4 below) from a tab of your signed-in Chrome, attached through the local
+relay (cdp_relay.py). It never starts Chrome and never drives the UI.
 
 What the console's "Create app" form does (verified 2026-09-17, console build
 play_console_ui_20260916_2240: the real form was submitted with every write
@@ -31,9 +27,15 @@ https://playconsoleapps-pa.clients6.google.com/v1/developers/<devId>
   4. GET  /apps/<appId>/setup   — this tool polls it until 200 before returning.
 
 createAppV2 fields (CreateAppRequest in the console JS): 1 developerId · 2 title ·
-3 defaultLanguageCode · 4 appType (1 = App; Game value not captured) · 5 paid ·
-6 appMeetsGuidelines · 7 usLawCompliant · 8 appClass (never sent by the form) ·
+3 defaultLanguageCode · 4 appType · 5 paid · 6 appMeetsGuidelines ·
+7 usLawCompliant · 8 appClass (never sent by the form) ·
 9 platformDistributionSettings {1 android, 2 windows} · 11 packageName.
+
+Only the App + Free shape was captured, so that is the only shape this tool sends:
+field 4 = 1 (App) and field 5 = false (Free), fixed in build_body. The Game value
+of field 4 was never observed, so there is no --game/--paid here — inventing one
+would put a guessed enum on a create that cannot be undone. To add them, capture a
+real Game or Paid create with `python -m playconsole.capture` first.
 
 Field 11 is REQUIRED: an app created without it ("mirror testing app",
 4972052006335742824) answers call 4 with 400 INVALID_ARGUMENT, which the console
@@ -51,11 +53,9 @@ import json
 import math
 import re
 import secrets
-import time
-from pathlib import Path
 
 from . import quota_guard
-from .cdp import Cdp, CdpError, ensure_relay
+from .cdp import Cdp, CdpError
 from .config import Config
 
 _CONSOLE_URL = "https://play.google.com/console"
@@ -87,18 +87,16 @@ class PackageUnavailable(PlayConsoleError):
 
 
 class QuotaCooldown(PlayConsoleError):
-    """Refused locally, BEFORE touching Chrome or Google: this account is inside a
-    createAppV2 cooldown (recent 429s and/or a just-made create), so attempting now
-    would only earn another server 429 and lengthen the window. Carries the seconds
-    to wait. Advisory — bypass with force=True. See quota_guard.py."""
+    """Refused locally, BEFORE touching Chrome or Google: this account has hit one of
+    the two quota rules in quota_guard.py (5 creates per 24h, or a 7-day lockout after
+    a 429), so attempting now would only earn a server 429 and lengthen the window.
+    Carries the seconds to wait. Bypass with force=True."""
     def __init__(self, wait_seconds: float, reason: str):
         self.wait_seconds = wait_seconds
         super().__init__(
-            f"skipping create — this Google account is inside a createAppV2 "
-            f"cooldown ({reason}). Wait ~{quota_guard._fmt(wait_seconds)} "
-            f"(until {quota_guard.clear_at(wait_seconds)}) before the next attempt. "
-            f"createAppV2 is rate-limited per account on Google's servers; "
-            f"attempting now would just get HTTP 429 and refresh the window. "
+            f"skipping create — {reason}. Wait {quota_guard._fmt(wait_seconds)}, "
+            f"until {quota_guard.clear_at(wait_seconds)}. createAppV2 is rate-limited "
+            f"per account on Google's servers; attempting now would just get HTTP 429. "
             f"Pass --force if you know the quota has already reset.")
 
 
@@ -146,6 +144,8 @@ def validate_app_name(app_name: str | None) -> str:
 
 
 def build_body(cfg: Config, *, app_name: str, language: str, package: str) -> dict:
+    """The captured createAppV2 body. 4=1 (App) and 5=false (Free) are fixed — see
+    the module docstring for why there is no Game/Paid variant."""
     return {"1": {"1": cfg.developer_id}, "2": validate_app_name(app_name), "3": language,
             "4": 1, "5": False, "6": True, "7": True, "9": {"1": True},
             "11": validate_package(package)}
@@ -342,21 +342,16 @@ async def console_rpc(cfg: Config, calls: list[dict], *, timeout: float | None =
 
 
 async def create_app_direct(cfg: Config, *, app_name: str, language: str | None = None,
-                            package: str | None = None, is_game: bool = False,
-                            is_free: bool = True, force: bool = False) -> str:
+                            package: str | None = None, force: bool = False) -> str:
     """Create the app via createAppV2 in a signed-in Chrome tab; return its app id.
 
-    Before Chrome is touched: name/package are validated (package defaults to
-    cfg.package_name) and, unless force=True, the local cooldown guard is checked
-    (QuotaCooldown). In the page: the package must pass the console's availability
-    check (else PackageUnavailable, nothing created). Returns only after
-    GET apps/<id>/setup answers 200 (up to cfg.ready_timeout)."""
+    The app is always App + Free (see build_body). Before Chrome is touched:
+    name/package are validated (package defaults to cfg.package_name) and, unless
+    force=True, the local quota guard is checked (QuotaCooldown). In the page: the
+    package must pass the console's availability check (else PackageUnavailable,
+    nothing created). Returns only after GET apps/<id>/setup answers 200 (up to
+    cfg.ready_timeout)."""
     app_name = validate_app_name(app_name)
-    if is_game or not is_free:
-        raise PlayConsoleError(
-            "only App + Free is supported: the createAppV2 fields for Game/Paid were "
-            "not in the captured request, so sending them would be a guess. Re-capture "
-            "a Game/Paid create (python -m playconsole.capture) to add them.")
     language = language or cfg.default_language
     package = validate_package(package or cfg.package_name)
 
@@ -586,279 +581,3 @@ async def _close_tab(cdp: Cdp, target_id: str | None) -> None:
         await cdp.send("Target.closeTarget", {"targetId": target_id})
     except CdpError:
         pass
-
-# =============================================================== --form
-# Fills in the live create form instead of calling the endpoints. The console then
-# runs calls 0-3 itself and navigates to /app/<id>/app-dashboard.
-#
-# Field map of the live form (verified 2026-09-17, build play_console_ui_20260916_2240):
-#   input[aria-label="App name"]            max 30 chars
-#   input[aria-label="App package name"]    max 150 chars ("Check availability" button)
-#   radio inputs whose label text is exactly "App" / "Game" and "Free" / "Paid"
-#   2 checkboxes (Developer Programme Policies, US export laws)
-#   <button> "Create app"   (the page heading also reads "Create app")
-
-_APP_ID_IN_URL = re.compile(r"/app/(\d+)/")
-_CREATE_URL = ("https://play.google.com/console/u/0/developers/{dev_id}"
-               "/create-new-app")
-
-_APP_NAME_SELECTOR = "input[aria-label='App name']"
-_PACKAGE_SELECTOR = "input[aria-label='App package name']"
-# text of the nearest ancestor that has any text — for the radios that is exactly
-# the option label ("App", "Game", "Free", "Paid")
-_LABEL_OF = ("(el) => { let n = el; for (let i = 0; i < 6 && n; i++, n = n.parentElement)"
-             " { const t = (n.innerText || '').trim(); if (t) return t; } return ''; }")
-# nodriver's evaluate()/apply() hand back a (truthy) RemoteObject instead of a falsy
-# value, so every browser-side check below returns the strings '1'/'0' instead.
-_CHECKED = "(el) => el.checked ? '1' : '0'"
-# visible form errors, used to explain a create that never navigated
-_FORM_ERRORS_JS = ("(document.body.innerText.match(/[^\\n]*(already in use|required|"
-                   "invalid|error)[^\\n]*/gi) || ['none']).slice(0, 5).join(' | ')")
-
-
-async def create_app_form(cfg: Config, *, app_name: str, package: str | None = None,
-                          language: str | None = None, is_game: bool = False,
-                          is_free: bool = True, force: bool = False) -> str:
-    """Create the app through the live form; return its numeric app id.
-
-    Same local checks as the direct path, before Chrome is touched: app name,
-    package (defaults to cfg.package_name), and the cooldown guard unless force.
-    `language` is not applied — the form keeps its preselected default language.
-    Raises SessionExpired if Chrome is not signed in, PlayConsoleError (with a
-    screenshot path) on any other form failure."""
-    import nodriver as uc  # lazy: the direct path needs no nodriver
-
-    app_name = validate_app_name(app_name)
-    package = validate_package(package or cfg.package_name)
-    if not force:
-        wait, reason = quota_guard.check(cfg)
-        if wait > 0:
-            raise QuotaCooldown(wait, reason)
-
-    await asyncio.to_thread(ensure_relay, cfg)
-    browser = await uc.start(host="127.0.0.1", port=cfg.relay_port)
-    tab = None
-    try:
-        tab = await browser.get(_CREATE_URL.format(dev_id=cfg.developer_id), new_tab=True)
-        await _guard_signed_in(tab, cfg)
-        app_id = await _fill_and_submit(tab, cfg, app_name=app_name, package=package,
-                                        is_game=is_game, is_free=is_free)
-        quota_guard.record(cfg, "ok")
-        return app_id
-    finally:
-        if tab is not None:
-            try:
-                await tab.close()
-            except Exception:
-                pass  # leaving a tab open is never worth crashing the caller
-
-
-async def _guard_signed_in(tab, cfg: Config) -> None:
-    # A not-signed-in Chrome bounces create-new-app to the Google login. Poll until
-    # the URL settles: login host → SessionExpired; a stable other URL → continue
-    # (the field lookup still fails loudly if it is not the create form).
-    prev = None
-    for _ in range(20):                              # ~6s max
-        url = await tab.evaluate("location.href", return_by_value=True) or ""
-        if _LOGIN_HOST in url:
-            raise SessionExpired(
-                f"session login required — the Chrome behind the relay is not signed "
-                f"in to the Play Console. Sign in at {_CONSOLE_URL} in that browser, "
-                f"then re-run.")
-        if url and url == prev:
-            return
-        prev = url
-        await tab.sleep(0.3)
-
-
-async def _fill_and_submit(tab, cfg: Config, *, app_name: str, package: str,
-                           is_game: bool, is_free: bool) -> str:
-    try:
-        await _type_into(tab, cfg, _APP_NAME_SELECTOR, app_name)
-        await _type_into(tab, cfg, _PACKAGE_SELECTOR, package)
-        await _click_radio(tab, cfg, "Game" if is_game else "App")
-        await _click_radio(tab, cfg, "Free" if is_free else "Paid")
-        await _check_all_declarations(tab, cfg)
-
-        await _verify_form(tab, app_name=app_name, package=package,
-                           is_game=is_game, is_free=is_free)
-
-        button = await _create_button(tab, cfg)
-        await _trusted_click(button)  # real mouse events (isTrusted=true)
-
-        return await _wait_for_app_id(tab, cfg)
-    except PlayConsoleError:
-        raise
-    except Exception as e:  # any nodriver/DOM error → loud, diagnosable failure
-        shot = await _screenshot(tab, cfg)
-        raise PlayConsoleError(
-            f"create-app form flow failed: {e!r}. Screenshot: {shot}. If an element "
-            f"was not found, the create form changed — update the field map in "
-            f"playconsole/create_app.py.") from e
-
-
-_FORM_STATE_JS = r"""JSON.stringify((() => {
-  const val = sel => { const e = document.querySelector(sel); return e ? e.value : null; };
-  const label = e => { let n = e; for (let i = 0; i < 6 && n; i++, n = n.parentElement) {
-    const t = (n.innerText || '').trim(); if (t) return t; } return ''; };
-  const boxes = [...document.querySelectorAll('input[type=checkbox]')];
-  return {
-    name: val("input[aria-label='App name']"),
-    package: val("input[aria-label='App package name']"),
-    radios: [...document.querySelectorAll('input[type=radio]')].filter(r => r.checked).map(label),
-    allChecked: boxes.length > 0 && boxes.every(b => b.checked),
-  };
-})())"""
-
-# the real submit button: a <button> whose whole text is "Create app" (the page
-# heading also reads "Create app", so a plain text search clicks the heading)
-_CREATE_BUTTON_JS = ("(el) => (el.innerText.trim() === 'Create app' && !el.disabled "
-                     "&& el.getAttribute('aria-disabled') !== 'true') ? '1' : '0'")
-
-
-async def _verify_form(tab, *, app_name: str, package: str, is_game: bool,
-                       is_free: bool) -> None:
-    """Last gate before anything is sent: the form must hold exactly what was typed
-    and picked. A click at a stale position once selected "Game" (2026-09-17);
-    submitting that would create the wrong kind of app."""
-    expected = {"name": app_name, "package": package,
-                "radios": ["Game" if is_game else "App", "Free" if is_free else "Paid"],
-                "allChecked": True}
-    actual = json.loads(await tab.evaluate(_FORM_STATE_JS, return_by_value=True))
-    if actual != expected:
-        raise PlayConsoleError(
-            f"the form does not hold the requested values, so it was NOT submitted. "
-            f"expected {expected}, form has {actual}")
-
-
-async def _create_button(tab, cfg: Config):
-    deadline = time.monotonic() + cfg.element_timeout
-    while True:
-        for el in await tab.select_all("button", timeout=cfg.element_timeout):
-            if await el.apply(_CREATE_BUTTON_JS) == "1":
-                return el
-        if time.monotonic() > deadline:
-            raise PlayConsoleError("no enabled 'Create app' button on the form")
-        await tab.sleep(0.3)
-
-
-async def _type_into(tab, cfg: Config, selector: str, text: str):
-    """Wait for the field (the form renders after navigation), type, verify."""
-    deadline = time.monotonic() + cfg.element_timeout
-    while True:
-        present = await tab.evaluate(
-            f"document.querySelector({json.dumps(selector)}) ? '1' : '0'",
-            return_by_value=True)
-        if present == "1":
-            break
-        if time.monotonic() > deadline:
-            raise PlayConsoleError(f"form field not found: {selector}")
-        await tab.sleep(0.3)
-    el = await tab.select(selector, timeout=cfg.element_timeout)
-    await _trusted_click(el)
-    await el.send_keys(text)
-    value = await el.apply("(el) => el.value || '(empty)'")
-    if value != text:
-        raise PlayConsoleError(f"typed {text!r} into {selector} but it holds {value!r}")
-    return el
-
-
-async def _click_radio(tab, cfg: Config, label: str) -> None:
-    for el in await tab.select_all("input[type=radio]", timeout=cfg.element_timeout):
-        if (await el.apply(_LABEL_OF)) == label:
-            if not await _click_until_checked(el):
-                raise PlayConsoleError(f"clicked the {label!r} option but it is not selected")
-            return
-    raise PlayConsoleError(f"no {label!r} option on the create form")
-
-
-async def _click_until_checked(el, attempts: int = 3) -> bool:
-    """Click a radio/checkbox until it reports checked. The live form shifts layout
-    while it renders (the second declaration moved under the first click on
-    2026-09-17), so one click at a stale position can miss; each attempt re-scrolls
-    and re-measures."""
-    for _ in range(attempts):
-        if await el.apply(_CHECKED) == "1":
-            return True
-        await _trusted_click(el)
-        await asyncio.sleep(0.4)
-    return await el.apply(_CHECKED) == "1"
-
-
-_CENTER_JS = ("(el) => { el.scrollIntoView({block: 'center', inline: 'center'}); "
-              "const r = el.getBoundingClientRect(); "
-              "return (r.width && r.height) ? (r.x + r.width / 2) + ',' + (r.y + r.height / 2) "
-              ": 'nobox'; }")
-
-
-async def _trusted_click(el) -> None:
-    """Real mouse click (isTrusted=true) at the element's current centre.
-
-    Scrolls and measures in ONE page call, then sends mouseMoved/Pressed/Released
-    through CDP's Input domain — the sequence that worked on the live form on
-    2026-09-17. nodriver's Element.mouse_click is not used: its own docstring says it
-    "likely does not work", it measures separately from scrolling, and it draws a
-    flash overlay at the click point. Elements with no layout box fall back to a
-    DOM click."""
-    import nodriver.cdp.input_ as cdp_input
-
-    center = await el.apply(_CENTER_JS)
-    if not isinstance(center, str) or "," not in center:
-        await el.click()
-        return
-    x, y = (float(v) for v in center.split(","))
-    await asyncio.sleep(0.15)            # let smooth scrolling settle
-    center2 = await el.apply(_CENTER_JS)
-    if isinstance(center2, str) and "," in center2:
-        x, y = (float(v) for v in center2.split(","))
-    for kind in ("mouseMoved", "mousePressed", "mouseReleased"):
-        await el.tab.send(cdp_input.dispatch_mouse_event(
-            kind, x=x, y=y, button=cdp_input.MouseButton.LEFT, buttons=1,
-            click_count=1))
-
-
-async def _check_all_declarations(tab, cfg: Config) -> None:
-    """Tick every declaration checkbox on the create form. Real clicks (not JS
-    value-set) so Angular registers them; only unchecked boxes are clicked."""
-    boxes = await tab.select_all("input[type=checkbox]", timeout=cfg.element_timeout)
-    if not boxes:
-        raise PlayConsoleError("no declaration checkboxes found on the create form")
-    for box in boxes:
-        if not await _click_until_checked(box):
-            raise PlayConsoleError("a declaration checkbox did not stay ticked")
-
-
-async def _wait_for_app_id(tab, cfg: Config) -> str:
-    """A successful create navigates to …/app/<numeric id>/… — the app id is the
-    path segment. Poll the URL; a timeout means attestation/validation rejected
-    the create (or the form changed)."""
-    deadline = time.monotonic() + cfg.create_timeout
-    while time.monotonic() < deadline:
-        url = await tab.evaluate("location.href", return_by_value=True) or ""
-        m = _APP_ID_IN_URL.search(url)
-        if m:
-            return m.group(1)
-        await tab.sleep(0.5)
-    shot = await _screenshot(tab, cfg)
-    shown = await tab.evaluate(_FORM_ERRORS_JS, return_by_value=True)
-    raise PlayConsoleError(
-        f"the form did not open /app/<id>/ within {cfg.create_timeout:.0f}s. "
-        f"Messages on the form: {shown}. The app MAY have been created — "
-        f"check the console app list before re-running. Screenshot: {shot}")
-
-
-async def _screenshot(tab, cfg: Config) -> str:
-    path = Path(cfg.screenshot_dir).expanduser() / f"create_app_fail_{int(time.time())}.png"
-    path.parent.mkdir(parents=True, exist_ok=True)
-    try:
-        await tab.save_screenshot(str(path), format="png")
-    except Exception:
-        return "(screenshot unavailable)"
-    return str(path)
-
-
-def app_id_from_url(url: str) -> str | None:
-    """The numeric app id in a console URL, or None. Split out so it is unit-
-    testable without a browser."""
-    m = _APP_ID_IN_URL.search(url or "")
-    return m.group(1) if m else None

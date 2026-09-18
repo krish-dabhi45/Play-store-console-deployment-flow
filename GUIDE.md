@@ -3,7 +3,7 @@
 Once set up, one command creates a new app:
 
 ```bash
-python -m playconsole "My App" --package com.mycompany.myapp
+python3 -m playconsole "My App" --package com.mycompany.myapp
 ```
 
 It prints the new app's numeric id and exits `0` only after the app exists, is set
@@ -107,9 +107,9 @@ connection, so later runs don't ask again until Chrome restarts or you run
 ## 4. Create an app
 
 ```bash
-python -m playconsole "My App" --package com.mycompany.myapp
+python3 -m playconsole "My App" --package com.mycompany.myapp
 # or, with PLAY_APP_NAME and PLAY_APP_PACKAGE in .env:
-python -m playconsole
+python3 -m playconsole
 ```
 
 Successful output (took 15.8 s in the 2026-09-17 live run):
@@ -168,10 +168,10 @@ The app id is the only thing on **stdout** (safe to capture with
 |---|---|---|---|
 | `0` | app created, signing + integrity set, dashboard loads (and every requested content write returned 200) | app id | continue with §5 |
 | `3` | app **was created**, but signing, integrity, or the dashboard check did not succeed in time — or a content write after the create failed (the message names it) | app id | open the `dashboard:` link printed on stderr and check the app. **Do not re-run the same command** — that creates a second app |
-| `1` | no app was created: bad/missing/too-long package or name, package not available (`package name is already in use …`), `--game`/`--paid` without `--form`, or `createAppV2` rejected (message shows the HTTP status and Google's error body) | — | fix the reason and re-run |
+| `1` | no app was created: bad/missing/too-long package or name, package not available (`package name is already in use …`), or `createAppV2` rejected (message shows the HTTP status and Google's error body) | — | fix the reason and re-run |
 | `1` | the message says **"The app MAY have been created"** (interrupted or timed out before an id came back) | — | check the console app list for the name **before** re-running |
 | `2` | setup problem: bad `.env` value, no app name, Chrome not signed in (`session login required`), or no reachable Chrome | — | fix what the message names (§2, §3) |
-| `4` | refused by the local cooldown guard — **nothing was sent** | — | wait until the printed clock time, or add `--force` |
+| `4` | refused by the local quota guard (§6) — **nothing was sent** | — | wait until the printed clock time, or add `--force` |
 
 ## 5. App content — push it in the same run, or later
 
@@ -267,53 +267,51 @@ Reads the app first and refuses unless `--confirm-package` equals its package
 wrong package is refused with the app's real name and package printed; the right
 one deletes.
 
-## 6. Rate limit and the cooldown guard
+## 6. Rate limit and the quota guard
 
 Google limits `createAppV2` **per account** (`HTTP 429`, `RESOURCE_EXHAUSTED`) — the
 same limit the console's web form hits. Nothing client-side can raise it, and each
-attempt while limited restarts Google's window. The tool therefore refuses locally
-(exit `4`, nothing sent) when:
+attempt made while limited restarts Google's window.
 
-- the last successful create was less than `PLAY_CREATE_MIN_INTERVAL` (60 s) ago, or
-- the last create got a 429: wait `PLAY_QUOTA_COOLDOWN` (900 s), doubling for each
-  429 in a row, capped at `PLAY_QUOTA_COOLDOWN_MAX` (3600 s).
+The tool records every `createAppV2` outcome in `PLAY_CREATE_HISTORY`
+(`secrets/create_history.json`) and refuses locally — exit `4`, before Chrome or
+Google is touched — on either of two rules:
 
-`--force` skips the guard for one run. Other people creating apps on the same
-account in the console use the same Google limit but are **not** in this tool's
-local log.
+| Rule | Refuses when | Clears |
+|---|---|---|
+| **5 per day** | 5 successful creates already fall inside the last 24 hours | when the oldest of those 5 turns 24 h old |
+| **7-day lockout** | `createAppV2` answered `429` within the last 7 days | 7 days after that 429 |
+
+Whichever wait is longer applies, and the message names the rule and the exact
+clock time it clears, e.g.:
+
+```
+error: skipping create — createAppV2 returned HTTP 429 on Fri 18 Sep 11:49; this
+account is locked out for 7d 00h from then. Wait 7d 00h, until Fri 25 Sep 11:49. …
+```
+
+The 429 lockout is **flat, not escalating**, and a later successful create does not
+lift it — a 429 means the account's window is spent, and re-probing it early is what
+keeps it spent.
+
+Both numbers live as `MAX_PER_DAY` and `LOCKOUT_SECONDS` in
+`playconsole/quota_guard.py`. They are **constants, not settings**: they model a
+limit Google enforces server-side, so there is no `.env` var to widen them — only
+`PLAY_CREATE_HISTORY`, which says where the log goes. `--force` skips both for one
+run.
+
+Only this tool's own creates are in that log; apps people create by hand in the
+console spend the same Google quota but are invisible here.
 
 ---
 
-## `--form` — fill in the real form instead
-
-```bash
-python -m playconsole "My App" --package com.mycompany.myapp --form
-python -m playconsole "My Game" --package com.mycompany.mygame --form --game --paid
-```
-
-Opens `…/create-new-app` in a new tab of your Chrome (through the same relay),
-types the name and package into `input[aria-label="App name"]` /
-`input[aria-label="App package name"]`, selects the radios labelled exactly
-`App`/`Game` and `Free`/`Paid`, ticks both declarations (each click is repeated
-until the control reports checked), then **reads the whole form back and refuses
-to submit if anything differs** from what was requested, clicks the `<button>`
-"Create app", and returns the id from the `/app/<id>/` URL the console opens. The
-console itself then runs calls 0–3.
-
-Same local checks and cooldown guard as the default path. Differences:
-- `--language` is ignored — the form keeps its preselected default language
-  (it was `en-GB` on this account).
-- no dashboard readiness poll (call 4).
-- Game / Paid work here because the form sends whatever is selected.
-
-Verified 2026-09-17 against the live form with App + Free (all writes intercepted,
-so no app was created): it sent calls 0–3 exactly as in the table above and
-returned in 8 s. Game / Paid were not run live.
-
 ## Not supported
 
-- **Game or Paid in the default path** (exit 1) — the Game value of `createAppV2`
-  field 4 has not been captured. Use `--form`.
+- **Game or Paid** — the Game value of `createAppV2` field 4 has never been
+  captured, so this tool has no option for it: field 4 is always `1` (App) and
+  field 5 always `false` (Free). Sending a guessed enum on a create that cannot be
+  undone is worse than not offering it. To add support, capture a real Game or
+  Paid create (`python -m playconsole.capture`) and widen `build_body()`.
 - **Declarations other than "none / no"**, IARC answers other than "all No", age
   bands under 13, the full Data-safety questionnaire (§5.1).
 - **Starting Chrome** — see §3.
@@ -326,7 +324,7 @@ returned in 8 s. Game / Paid were not run live.
 
 ```python
 import asyncio
-from playconsole import load_config
+from playconsole.config import load_config
 from playconsole.create_app import (
     create_app_direct, dashboard_url, PackageUnavailable, PlayConsoleError,
     SetupIncomplete)
@@ -356,33 +354,20 @@ except PlayConsoleError as e:     # includes QuotaCooldown and SessionExpired
 python -m pytest tests/test_create_app.py      # or: python tests/test_create_app.py
 ```
 
-`tests/test_create_app.py` (29) + `tests/test_app_content.py` (14), all passing on
-2026-09-17. test_app_content pins every content request body against the captured
-ones, the enums, the validation, the IARC chain and the read-back decoder.
-test_create_app covers: config parsing; the
-`createAppV2` body; name/package validation and length limits (and that they run
-before the cooldown guard or any Chrome connection, in both paths); Game/Paid
-refusal; cooldown maths; every result case (not signed in → exit 2, package
+`tests/test_create_app.py` (26) + `tests/test_app_content.py` (14), all passing.
+test_app_content pins every content request body against the captured ones, the
+enums, the validation, the IARC chain and the read-back decoder. test_create_app
+covers: config parsing; the `createAppV2` body; name/package validation and length
+limits (and that they run before the quota guard or any Chrome connection); that no
+Game/Paid knob exists and `build_body` always sends App + Free; both quota rules and
+that neither is env-tunable; every result case (not signed in → exit 2, package
 availability 3/4/failed → nothing created, 1/2 → create; signing, integrity or
 dashboard failure → exit 3 with the id); the in-page call order 0→1→2→3→4; the tab
 wait surviving "Cannot find default execution context" and `about:blank`; the tab
 being closed when opening fails. Tests that reach the Chrome connection replace it
 with a stub, so no test sends anything to Google.
 
-### Level 2 — `--form` smoke test (own headless Chrome, local page, no Google)
-
-```bash
-python tests/verify_smoke.py
-```
-
-Starts a throwaway headless Chrome with its own profile and a local page with the
-live form's field map (plus a search box and a "Create app" heading as decoys).
-Checks: name and package land in the right inputs, App/Free get selected, both
-boxes get ticked, the pre-submit check refuses a form with "Game" selected, the
-real button (not the heading) is clicked, and the app id is read from the URL.
-Prints `VERIFIED: …`.
-
-### Level 3 — real test app (the only full test of the default path)
+### Level 2 — real test app (the only full test of the create path)
 
 This creates a real app, so run it only after changing `playconsole/create_app.py`
 or `playconsole/app_content.py`, and delete the app afterwards (§5.3):
@@ -408,8 +393,8 @@ Chrome's `Fetch` domain on `*clients6.google.com*`, let `GET` requests continue
 (`Fetch.continueRequest`) and answer every other request with
 `Fetch.fulfillRequest` — for `createAppV2` return
 `{"1":{"1":{"1":"<devId>"},"2":{"1":"<fake id>"}}}`, for the rest `{}`. That is how
-calls 0–3, `--form`, and the package refusal were verified on 2026-09-17. With a
-fake id, call 4 answers `403`, so the default path ends with exit 3 — expected.
+calls 0–3 and the package refusal were verified on 2026-09-17. With a fake id,
+call 4 answers `403`, so the run ends with exit 3 — expected.
 
 ---
 
@@ -428,13 +413,11 @@ fake id, call 4 answers `403`, so the default path ends with exit 3 — expected
 | `app <id> WAS created, but the follow-up steps did not finish within …` (exit 3) | the time budget ran out after the create succeeded | check the app via its dashboard; the message lists which steps finished |
 | `the create call was interrupted (… Inspected target navigated or closed)` (exit 1) | the tool's tab was closed or navigated mid-request | check the console app list before re-running |
 | `the create call did not return within …s` (exit 1) | no response and no app id recorded | check the console app list before re-running |
-| `createAppV2 failed (HTTP 429 …)` (exit 1) | Google's per-account create limit | wait — see §6; the guard now blocks early runs with exit 4 |
-| `skipping create — … cooldown` (exit 4) | local guard, nothing was sent | wait until the printed time, or `--force` |
+| `createAppV2 failed (HTTP 429 …)` (exit 1) | Google's per-account create limit | the guard now records this and blocks for 7 days (exit 4) — see §6 |
+| `skipping create — createAppV2 returned HTTP 429 on …` (exit 4) | 7-day lockout rule, nothing was sent | wait until the printed time, or `--force` (§6) |
+| `skipping create — 5 apps already created in the last 24h …` (exit 4) | daily-cap rule, nothing was sent | wait until the printed time, or `--force` (§6) |
 | `session login required` (exit 2) | the attached Chrome is not signed in (login page, or no `SAPISID` cookie) | sign in at `play.google.com/console` in that Chrome (§3) |
 | `the Play Console tab did not finish loading` (exit 1) | the console page did not load within 30 s | check the network / that `play.google.com` opens in that Chrome, then re-run — nothing was sent |
 | `no Chrome with remote debugging found` (exit 2) | nothing is listening on `PLAY_CDP_PORT` and no `DevToolsActivePort` file was found | do §3 |
 | Chrome asks "Allow remote debugging?" on every run | the relay is not staying up | read `secrets/cdp_relay.log`; after a Chrome restart one new Allow is normal |
-| `only App + Free is supported` (exit 1) | `--game` / `--paid` or `PLAY_APP_GAME=1` / `PLAY_APP_FREE=0` without `--form` | add `--form` |
-| `the form does not hold the requested values, so it was NOT submitted` (`--form`, exit 1) | a click did not register or hit another control | re-run; nothing was sent. If it repeats, the form changed — update the field map above `create_app_form()` in `playconsole/create_app.py` |
-| `no enabled 'Create app' button on the form` / `form field not found: …` (`--form`, exit 1) | the form changed, or a field is still invalid | read the screenshot path in the message |
 | `no app name` (exit 2) | no argument and `PLAY_APP_NAME` empty | pass the name or set it |

@@ -1,7 +1,6 @@
 """Deploy pipeline configuration, loaded from environment / .env.
 
-Mirrors playconsole/config.py: the .env FILE is read into a local mapping
-(dotenv_values — never mutates os.environ) and a real env var overrides it.
+Reads .env the same way playconsole does — both go through envfile.collect().
 
 What to deploy (package, track, build, rollout, content) lives in the input
 file. This holds only credentials, runtime knobs, and two optional SAFETY PINS:
@@ -9,15 +8,9 @@ if PLAY_PACKAGE_NAME / PLAY_TARGET_TRACK are set, a spec aimed elsewhere halts.
 """
 from __future__ import annotations
 
-import os
-from pathlib import Path
-
 from pydantic import BaseModel, field_validator
 
-try:
-    from dotenv import dotenv_values
-except ImportError:  # pragma: no cover
-    dotenv_values = None
+import envfile
 
 _TRACKS = {"internal", "alpha", "beta", "production"}
 
@@ -29,7 +22,6 @@ class DeployConfig(BaseModel):
     db_path: str = "deploy_runs.db"
     max_retries: int = 5
     backoff_cap_s: float = 60.0
-    repair_attempts: int = 0
     require_approval: bool = True
 
     # LLM (manufacture only) — deploy/llm.py
@@ -58,7 +50,6 @@ _ENV = {
     "db_path": "PLAY_DB_PATH",
     "max_retries": "PLAY_MAX_RETRIES",
     "backoff_cap_s": "PLAY_BACKOFF_CAP",
-    "repair_attempts": "PLAY_REPAIR_ATTEMPTS",
     "require_approval": "PLAY_REQUIRE_APPROVAL",
     "nvidia_api_key": "NVIDIA_API_KEY",
     "nvidia_base_url": "NVIDIA_BASE_URL",
@@ -72,13 +63,8 @@ _ENV = {
 
 
 def load_config(env_path: str = ".env") -> DeployConfig:
-    """Read .env into a local mapping, let real env vars override, validate."""
-    file_map: dict[str, str] = {}
-    if dotenv_values and Path(env_path).is_file():
-        file_map = {k: v for k, v in dotenv_values(env_path).items() if v}
-
-    raw = {field: os.environ.get(env, file_map.get(env)) for field, env in _ENV.items()}
-    raw = {k: v for k, v in raw.items() if v not in (None, "")}
+    """Read .env, let real env vars override, validate."""
+    raw = envfile.collect(env_path, _ENV)
     if "require_approval" in raw:
         raw["require_approval"] = str(raw["require_approval"]).strip().lower() in {"1", "true", "yes", "on"}
     return DeployConfig(**raw)

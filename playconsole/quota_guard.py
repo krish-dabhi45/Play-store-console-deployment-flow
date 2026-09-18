@@ -1,31 +1,29 @@
-"""Local cooldown guard for createAppV2.
+"""Local quota guard for createAppV2.
 
 createAppV2 is rate-limited PER GOOGLE ACCOUNT, server-side: the block is HTTP 429
 with google.rpc code 8 (RESOURCE_EXHAUSTED), keyed to the developer id, and it hits
 the Play Console web UI and this tool identically. No client can raise that limit.
 The only thing under our control is not SPENDING attempts while the account is
-throttled — every attempt (and the signing/integrity retries in create_app)
-refreshes Google's throttle window and lengthens the wait.
+throttled — every attempt refreshes Google's window and lengthens the wait.
 
-So this guard records each createAppV2 outcome locally and, before the next create,
-refuses IN PYTHON — touching neither Chrome nor Google — when we are inside a
-cooldown window. That turns an eventual server 429 into a clean, immediate
-"wait N seconds" instead of a wasted round trip that makes the throttle worse.
+So this guard records each createAppV2 outcome locally and refuses IN PYTHON —
+touching neither Chrome nor Google — when either fixed rule below is broken.
 
-It is advisory, not a real limit:
-  - state is a small JSON list in the git-ignored secrets/ dir;
-  - every threshold is configurable (see Config / .env);
-  - --force (or a cfg bypass) skips it entirely;
-  - it NEVER contacts Google and NEVER changes account state — it only decides
-    whether attempting is worthwhile right now.
+TWO RULES. Both are constants in this file, not settings: a per-account server
+limit is not something a local .env should be able to talk itself out of.
 
-Cooldown model (all in cooldown_remaining, which is pure and unit-tested):
-  - after a 429, wait `quota_cooldown`, doubling per CONSECUTIVE trailing 429
-    (base, 2*base, 4*base, …) capped at `quota_cooldown_max` — mirroring how
-    repeated hits escalate Google's own window;
-  - after a successful create, wait at least `create_min_interval` before the next
-    one, to keep bursts from tripping the server limit in the first place.
-The effective wait is the longer of the two.
+  1. DAILY CAP — at most MAX_PER_DAY (5) successful creates in any rolling 24
+     hours. The 6th is refused until the oldest of those 5 is more than 24h old.
+  2. 429 LOCKOUT — one HTTP 429 from createAppV2 locks creates for 7 days from
+     that 429. Flat, not escalating: a 429 means the account's window is spent,
+     and re-probing it early is what keeps it spent.
+
+The longer of the two applies. `--force` skips both. The guard NEVER contacts
+Google and NEVER changes account state — it only decides whether attempting now
+is worthwhile.
+
+State is a small JSON list in the git-ignored secrets/ dir (cfg.create_history_file
+— the one thing that IS configurable, since it is just a path).
 """
 from __future__ import annotations
 
@@ -33,15 +31,23 @@ import json
 import time
 from pathlib import Path
 
-# Outcomes we record. Only these two are meaningful to the cooldown:
+DAY = 24 * 3600
+WEEK = 7 * DAY
+
+#: Rule 1 — successful creates allowed in any rolling 24 hours.
+MAX_PER_DAY = 5
+#: Rule 2 — how long one HTTP 429 locks out further creates.
+LOCKOUT_SECONDS = WEEK
+
+# Outcomes we record. Only these two are meaningful:
 #   "ok"  — createAppV2 returned an app id (this CONSUMED account quota)
-#   "429" — createAppV2 was rate-limited (the window is hot right now)
+#   "429" — createAppV2 was rate-limited (the window is spent)
 # We deliberately do NOT record timeouts or other errors: on a timeout the app may
-# or may not exist, so inventing a cooldown from it would be a guess.
+# or may not exist, so counting it either way would be a guess.
 _KINDS = ("ok", "429")
 
-# Keep at most this much history on disk; older events cannot affect any cooldown.
-_RETAIN_SECONDS = 24 * 3600
+# Keep at most this much history on disk; nothing older can affect either rule.
+_RETAIN_SECONDS = WEEK
 
 
 def _path(cfg) -> Path:
@@ -82,39 +88,34 @@ def record(cfg, kind: str, *, now: float | None = None) -> None:
     _save(path, events)
 
 
-def cooldown_remaining(events, now, *, min_interval, base, cap):
+def cooldown_remaining(events, now):
     """Pure: seconds to wait before the next create, and a human reason.
 
-    Returns (0.0, "") when it is clear to attempt now."""
-    if not events:
-        return 0.0, ""
-    ev = sorted(events, key=lambda e: e["ts"])
+    Applies both fixed rules and returns whichever waits longer.
+    (0.0, "") means it is clear to attempt now."""
     waits: list[tuple[float, str]] = []
 
-    # 429 backoff: count the CONSECUTIVE trailing 429s (a success resets the run).
-    trailing = 0
-    for e in reversed(ev):
-        if e["kind"] == "429":
-            trailing += 1
-        else:
-            break
-    if trailing:
-        last = ev[-1]["ts"]
-        cd = min(base * (2 ** (trailing - 1)), cap)
-        rem = cd - (now - last)
+    # Rule 2 — a 429 locks creates for LOCKOUT_SECONDS from that 429.
+    blocks = [e["ts"] for e in events if e["kind"] == "429"]
+    if blocks:
+        last = max(blocks)
+        rem = LOCKOUT_SECONDS - (now - last)
         if rem > 0:
             waits.append((rem,
-                          f"{trailing} recent quota block(s) (HTTP 429); "
-                          f"backoff is {_fmt(cd)} after the last one"))
+                          f"createAppV2 returned HTTP 429 on {_at(last)}; this account "
+                          f"is locked out for {_fmt(LOCKOUT_SECONDS)} from then"))
 
-    # Min spacing between SUCCESSFUL creates.
-    last_ok = next((e["ts"] for e in reversed(ev) if e["kind"] == "ok"), None)
-    if last_ok is not None:
-        rem = min_interval - (now - last_ok)
+    # Rule 1 — MAX_PER_DAY successful creates per rolling 24h. The wait ends when
+    # the MAX_PER_DAY-th most recent one turns 24h old.
+    recent = sorted((e["ts"] for e in events if e["kind"] == "ok"), reverse=True)
+    if len(recent) >= MAX_PER_DAY:
+        oldest_counted = recent[MAX_PER_DAY - 1]
+        rem = DAY - (now - oldest_counted)
         if rem > 0:
             waits.append((rem,
-                          f"last create was {_fmt(now - last_ok)} ago; "
-                          f"minimum spacing is {_fmt(min_interval)}"))
+                          f"{MAX_PER_DAY} apps already created in the last 24h (the "
+                          f"limit is {MAX_PER_DAY} per day); the oldest of them ages "
+                          f"out on {_at(oldest_counted + DAY)}"))
 
     if not waits:
         return 0.0, ""
@@ -124,24 +125,30 @@ def cooldown_remaining(events, now, *, min_interval, base, cap):
 def check(cfg, *, now: float | None = None):
     """Load history and decide. Returns (wait_seconds, reason); 0.0 → clear."""
     now = time.time() if now is None else now
-    return cooldown_remaining(
-        _load(_path(cfg)), now,
-        min_interval=cfg.create_min_interval,
-        base=cfg.quota_cooldown,
-        cap=cfg.quota_cooldown_max)
+    return cooldown_remaining(_load(_path(cfg)), now)
 
 
 def _fmt(seconds: float) -> str:
-    """A compact human duration: '45s', '12m 30s', '1h 05m'."""
+    """A compact human duration: '45s', '12m 30s', '1h 05m', '6d 04h'."""
     s = int(round(seconds))
     if s < 60:
         return f"{s}s"
     if s < 3600:
         return f"{s // 60}m {s % 60:02d}s"
-    return f"{s // 3600}h {(s % 3600) // 60:02d}m"
+    if s < DAY:
+        return f"{s // 3600}h {(s % 3600) // 60:02d}m"
+    return f"{s // DAY}d {(s % DAY) // 3600:02d}h"
+
+
+def _at(ts: float) -> str:
+    """A local timestamp for a reason line, e.g. 'Thu 18 Sep 14:37'."""
+    return time.strftime("%a %d %b %H:%M", time.localtime(ts))
 
 
 def clear_at(wait_seconds: float, *, now: float | None = None) -> str:
-    """Local wall-clock time when a wait ends, e.g. '14:37:09'."""
+    """Local wall-clock time when a wait ends: 'at 14:37' today, else a full date."""
     now = time.time() if now is None else now
-    return time.strftime("%H:%M:%S", time.localtime(now + wait_seconds))
+    end = now + wait_seconds
+    if time.localtime(end).tm_yday == time.localtime(now).tm_yday:
+        return time.strftime("%H:%M:%S", time.localtime(end))
+    return _at(end)

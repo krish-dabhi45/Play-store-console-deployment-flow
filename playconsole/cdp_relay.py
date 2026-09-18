@@ -7,7 +7,7 @@ Started on demand by cdp.ensure_relay() (you never need to run it by hand):
 It connects to Chrome once (the only time Chrome asks "Allow remote debugging?"),
 then serves 127.0.0.1:<PLAY_RELAY_PORT>:
   - GET /json/version  → {"webSocketDebuggerUrl": ws://127.0.0.1:<port>/devtools/browser/<token>}
-    so nodriver's uc.start(host, port) works against it unchanged;
+    so any CDP client that dials host:port works against it unchanged;
   - WebSocket at that URL → every client's CDP messages are multiplexed onto the
     one Chrome socket (ids remapped; session events routed to the client that owns
     the session; browser-level events broadcast).

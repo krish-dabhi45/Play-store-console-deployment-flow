@@ -10,6 +10,13 @@ try:
 except ImportError:  # pragma: no cover
     HttpError = None  # type: ignore[assignment,misc]
 
+try:
+    # RefreshError (bad/deleted/unauthorized SA key) and its siblings live here;
+    # they are raised at token-refresh time, before any HttpError can be formed.
+    from google.auth.exceptions import GoogleAuthError
+except ImportError:  # pragma: no cover
+    GoogleAuthError = None  # type: ignore[assignment,misc]
+
 TRANSIENT_STATUSES = frozenset({408, 429, 500, 502, 503, 504})
 
 
@@ -77,6 +84,11 @@ def classify(exc: BaseException) -> ClassifiedError:
             error_class = ErrorClass.NOVEL
         return ClassifiedError(error_class, status, field_name, reason, raw, str(exc))
 
+    # service-account credential failures (RefreshError: key deleted, account
+    # not found, clock skew) surface as GoogleAuthError, not HttpError.
+    if GoogleAuthError is not None and isinstance(exc, GoogleAuthError):
+        return ClassifiedError(ErrorClass.AUTH, None, None, None, None, str(exc))
+
     # network-level exceptions (timeouts, connection errors) are transient
     import socket
     if isinstance(exc, (TimeoutError, ConnectionError, socket.timeout)):
@@ -94,6 +106,5 @@ class LedgerEntry:
     google_reason: str | None
     raw_detail: str | None
     op_key: str | None
-    proposed_fix: str | None = None
     id: int | None = None
     ts: str = field(default="")
