@@ -1,12 +1,7 @@
 """Central configuration, loaded from environment / .env.
 
-<<<<<<< HEAD
 The .env FILE is read into a local mapping (dotenv_values — never mutates
 os.environ), and a real environment variable overrides the file.
-=======
-No secret is hardcoded: the .env FILE is read into a local mapping (dotenv_values — never mutates os.environ), and a
-real environment variable overrides the file. Nothing here writes to os.environ.
->>>>>>> 7a7ddeb9aea6d81ef353cfba8969641f6ee3db4a
 """
 from __future__ import annotations
 
@@ -22,15 +17,9 @@ except ImportError:  # pragma: no cover
 
 
 class ConfigError(RuntimeError):
-<<<<<<< HEAD
     """A bad or missing setting, phrased for the operator — raised instead of
     leaking pydantic's raw ValidationError (which names the internal field, not
     the env var, and prints a stack trace the user cannot act on)."""
-=======
-    """A bad or missing setting, phrased for the operator. Raised instead of
-    leaking pydantic's raw ValidationError, which names the internal field, not
-    the env var, and prints a stack trace the user cannot act on."""
->>>>>>> 7a7ddeb9aea6d81ef353cfba8969641f6ee3db4a
 
 
 class Config(BaseModel):
@@ -41,7 +30,6 @@ class Config(BaseModel):
     # --- Chrome connection, through the local relay (cdp_relay.py) that holds the
     # one approved debug connection so "Allow remote debugging?" is asked once ---
     cdp_host: str = "127.0.0.1"
-<<<<<<< HEAD
     cdp_port: int | None = None             # a debug port to attach to; else auto-discovered
     cdp_autolaunch: bool = True             # if no debug Chrome is found, launch a dedicated one
     launch_timeout: float = 30.0            # wait for an auto-launched CDP port
@@ -52,25 +40,6 @@ class Config(BaseModel):
     # --- create-form timing ---
     element_timeout: float = 15.0           # per-element wait
     create_timeout: float = 60.0            # wait for the URL to reach /app/<id>/
-=======
-    cdp_port: int | None = None
-    approve_timeout: float = 60.0           # wait for you to click Allow on Chrome's
-                                            # "Allow remote debugging?" prompt
-    relay_port: int = 9223                  # local relay holding the ONE approved
-                                            # Chrome connection (see cdp_relay.py)
-
-    chrome_profile_dir: str = "secrets/chrome_profile"  # extra place to look for a
-                                            # DevToolsActivePort file (Chrome started
-                                            # with --user-data-dir=<this>)
-
-    # --- the create itself ---
-    default_language: str = "en-US"         # createAppV2 field 3 (default store language)
-    create_timeout: float = 60.0            # createAppV2 + signing + integrity
-    ready_timeout: float = 30.0             # after create: poll GET apps/<id>/setup
-                                            # (what the dashboard loads) up to this long
-    # --form only
-    element_timeout: float = 15.0           # per-element wait on the create form
->>>>>>> 7a7ddeb9aea6d81ef353cfba8969641f6ee3db4a
     screenshot_dir: str = "screenshots"     # failure screenshots land here
 
     # --- the app to create (so a filled .env needs no CLI args) ---
@@ -136,11 +105,5 @@ def load_config(env_path: str = ".env") -> Config:
     try:
         return Config(**data)
     except ValidationError as e:
-<<<<<<< HEAD
         msg = e.errors()[0]["msg"].removeprefix("Value error, ")
         raise ConfigError(msg) from None
-=======
-        err = e.errors()[0]
-        msg = err["msg"].removeprefix("Value error, ")
-        raise ConfigError(msg) from None
->>>>>>> 7a7ddeb9aea6d81ef353cfba8969641f6ee3db4a
