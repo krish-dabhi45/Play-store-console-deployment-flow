@@ -76,3 +76,25 @@ def test_production_and_staged_rollout_are_irreversible(cfg):
 
     staged = make_plan(cfg, make_spec(status="inProgress", user_fraction=0.1), _observed())
     assert [op.kind for op in staged.irreversible_ops()] == ["set_track"]
+
+
+def test_plan_cli_reports_a_credential_auth_failure_instead_of_a_traceback(
+        cfg, tmp_path, monkeypatch, capsys):
+    """A bad/deleted SA key fails at token refresh (RefreshError). cmd_plan must
+    report it as AUTH and exit 3, not leak a traceback (exit 1)."""
+    import deploy.cli as cli
+    from google.auth.exceptions import RefreshError
+
+    spec_path = tmp_path / "spec.json"
+    spec_path.write_text(make_spec().model_dump_json())
+
+    monkeypatch.setattr(cli, "load_config", lambda env: cfg)
+    monkeypatch.setattr("deploy.executor.auth.make_client", lambda sa: object())
+    def refresh_boom(svc, spec):
+        raise RefreshError("invalid_grant: Invalid grant: account not found")
+    monkeypatch.setattr(cli, "get_state", refresh_boom)
+
+    code = cli.main(["plan", "--spec", str(spec_path)])
+    err = capsys.readouterr().err
+    assert code == 3
+    assert err.startswith("error: AUTH:")

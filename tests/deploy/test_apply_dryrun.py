@@ -77,10 +77,12 @@ def test_data_error_at_validate_halts_deletes_edit_and_ledgers(run):  # DoD 3
     assert len(entries) == 1 and entries[0].error_class.value == "DATA_REJECTED"
     assert entries[0].field == "title"
 
-    proposals = propose_for_run(entries, store.get_spec_json(run_id))  # DoD 4
+    proposals = propose_for_run(entries)  # DoD 4
     assert len(proposals) == 1
     assert "spec.py:title" in proposals[0].target
-    assert "DeploymentSpec.model_validate(raw)" in proposals[0].test
+    assert proposals[0].rationale  # quotes Google's reason, for the hand-written fix
+    # the run's spec is still recorded, so the regression test can be written against it
+    assert store.get_spec_json(run_id)
 
 
 class Crash(BaseException):

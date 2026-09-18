@@ -39,8 +39,7 @@ CREATE TABLE IF NOT EXISTS ledger (
   field TEXT,
   google_reason TEXT,
   raw_detail TEXT,
-  op_key TEXT,
-  proposed_fix TEXT
+  op_key TEXT
 );
 """
 
@@ -129,9 +128,9 @@ class RunStateStore:
         with self._connect() as conn:
             cur = conn.execute(
                 "INSERT INTO ledger (run_id, ts, error_class, http_status, field, "
-                "google_reason, raw_detail, op_key, proposed_fix) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                "google_reason, raw_detail, op_key) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
                 (entry.run_id, _now(), entry.error_class.value, entry.http_status, entry.field,
-                 entry.google_reason, entry.raw_detail, entry.op_key, entry.proposed_fix),
+                 entry.google_reason, entry.raw_detail, entry.op_key),
             )
             return cur.lastrowid
 
@@ -143,7 +142,7 @@ class RunStateStore:
                 LedgerEntry(run_id=r["run_id"], error_class=ErrorClass(r["error_class"]),
                             http_status=r["http_status"], field=r["field"],
                             google_reason=r["google_reason"], raw_detail=r["raw_detail"],
-                            op_key=r["op_key"], proposed_fix=r["proposed_fix"], id=r["id"], ts=r["ts"])
+                            op_key=r["op_key"], id=r["id"], ts=r["ts"])
                 for r in rows
             ]
 

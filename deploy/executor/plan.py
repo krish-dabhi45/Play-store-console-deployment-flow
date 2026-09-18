@@ -31,9 +31,6 @@ class Op:
 class Plan:
     ops: list[Op] = field(default_factory=list)
 
-    def is_empty(self) -> bool:
-        return not self.ops
-
     def has(self, kind: str) -> bool:
         return any(op.kind == kind for op in self.ops)
 

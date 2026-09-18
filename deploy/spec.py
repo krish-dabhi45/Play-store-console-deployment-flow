@@ -25,11 +25,14 @@ RELEASE_NOTES_MAX = 500
 Track = Literal["internal", "alpha", "beta", "production"]
 ReleaseStatus = Literal["draft", "inProgress", "halted", "completed"]  # discovery enum, minus statusUnspecified
 # edits.images.upload imageType enum (discovery), minus appImageTypeUnspecified.
+# Only the types InputMedia.by_type can actually produce. The discovery enum also
+# has tvScreenshots/wearScreenshots/tvBanner; there is no input field for them, so
+# listing them here would promise support that does not exist.
 ImageType = Literal["phoneScreenshots", "sevenInchScreenshots", "tenInchScreenshots",
-                    "tvScreenshots", "wearScreenshots", "icon", "featureGraphic", "tvBanner"]
-# Max images per type (Play Console Help). [VERIFY] icon/featureGraphic/tvBanner are singletons.
+                    "icon", "featureGraphic"]
+# Max images per type (Play Console Help). icon/featureGraphic are singletons.
 IMAGE_MAX = {"phoneScreenshots": 8, "sevenInchScreenshots": 8, "tenInchScreenshots": 8,
-             "tvScreenshots": 8, "wearScreenshots": 8, "icon": 1, "featureGraphic": 1, "tvBanner": 1}
+             "icon": 1, "featureGraphic": 1}
 
 
 # ---------------------------------------------------------------- DeploymentSpec

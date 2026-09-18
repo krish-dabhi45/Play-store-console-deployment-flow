@@ -1,205 +1,179 @@
 # Play Store Console deployment flow
 
-Creates a **new app shell** in the Google Play Console from a script the one
-step the public `androidpublisher` REST API cannot do. Everything after the shell
-exists (bundle upload, listing, data safety, rollout) stays on your existing
-service-account REST automation. This repo owns only the create step.
+Two parts:
 
-## Why this needs a browser (the non-vague version)
+1. **`playconsole/`** — creates a **new app** in the Google Play Console. The public
+   `androidpublisher` API cannot create apps, so this calls the console's own
+   first-party endpoints from inside your signed-in Chrome.
+2. **`deploy/`** — everything after the app exists (listing, release, rollout) via
+   the service-account `androidpublisher` API.
 
-Creating an app is a first-party Play Console call, not a public REST endpoint:
-
-```
-POST playconsoleapps-pa.clients6.google.com/v1/developers/<devId>:createAppV2
-```
-
-authenticated by your Google login **cookies** plus a `SAPISIDHASH` header —
-`sha1("<ms timestamp> <SAPISID cookie> https://play.google.com")`, confirmed
-against a real capture. The auth headers ride inside the URL's `$httpHeaders`
-parameter; the cookies ride as normal request cookies.
-
-A real create-app capture (`secrets/captures/`) also shows two `leafblower` calls
-(`GET …?action=INITIAL_ACTION` → a ~98 KB obfuscated JS program → `POST` with a
-~2 KB token) — **but those run on page load, and `createAppV2` carries no such
-token.** So the create call is gated by *credentials*, not by browser attestation.
-
-We still run the create **inside your Chrome** rather than from Python the tool
-attaches over CDP and issues the `fetch()` from an open `play.google.com/console`
-tab. That way:
-
-- your session **never leaves the browser** no cookie is copied into Python;
-- Chrome attaches the exact first-party cookies, `Origin` and browser headers the
-  real UI sends, so nothing is subtly wrong;
-- the `SAPISIDHASH` is computed in-page from the live cookie.
-
-**No login automation.** The browser you point at must already be signed in to
-the Play Console. If it is not, the script stops with `session login required` —
-it never types your password or drives a 2FA flow. You sign in once, by hand, in
-a real browser; the script only drives the create.
-
-## Setup (Windows + macOS)
+## Create a new app — quick start
 
 ```bash
 pip install -r requirements.txt
-cp .env.example .env          # set PLAY_DEVELOPER_ID (the number in your console URL)
+cp .env.example .env       # set PLAY_DEVELOPER_ID (and optionally PLAY_APP_PACKAGE)
+# Chrome: turn on chrome://inspect/#remote-debugging and sign in to play.google.com/console
+python -m playconsole "My App" --package com.mycompany.myapp
 ```
 
-### How it creates the app (default: direct API call)
+On success it prints the dashboard link on stderr and the numeric **app id** on
+stdout, exit `0`. Step-by-step setup, every error message and the test procedure
+are in **[GUIDE.md](GUIDE.md)**.
 
-By default `playconsole` does **not** fill in the create form. It attaches to
-your signed-in Chrome and, from an open `play.google.com/console` tab, issues the
-same request the form would:
+Requirements checked before anything is sent:
 
-```
-POST playconsoleapps-pa.clients6.google.com/v1/developers/<devId>:createAppV2
-```
+- **app name** ≤ 30 characters.
+- **package name is required** (`--package` or `PLAY_APP_PACKAGE`), e.g.
+  `com.mycompany.myapp` — 2+ dot-separated parts, each starting with a letter,
+  only letters/digits/`_`, ≤ 150 characters. The console's availability check
+  (call 0 below) must then accept it.
+- **App + Free only.** Field 4 (appType) is always `1` and field 5 (paid) always
+  `false` — the only shape captured from the real console. There is no Game/Paid
+  option, because sending an uncaptured enum on an irreversible create is a guess.
 
-authenticated by the browser's own cookies + `SAPISIDHASH`
-(`sha1("<ms> <SAPISID cookie> https://play.google.com")`, verified against a real
-capture). The fetch runs *inside* the tab, so Chrome attaches the exact cookies
-and headers — **nothing is copied out of the browser**, and no attestation token
-is involved (leafblower runs on page load, not on the create call).
+## What the create does on the wire
 
-Supported today: **App + Free** with all declarations ticked — the exact field
-set captured from a real create. `--game` / `--paid` are **refused**, not guessed,
-because those field values were not captured. Re-capture one
-(`python -m playconsole.capture`) to add them.
+All calls run inside a Play Console tab the tool opens for itself (and closes), so
+Chrome sends your own cookies; the `SAPISIDHASH` auth header
+(`sha1("<ms> <SAPISID cookie> https://play.google.com")`) is computed in the page and
+passed in the `$httpHeaders` query parameter together with `X-Goog-Api-Key`,
+`X-Goog-AuthUser: 0`, `Content-Type: application/json+protobuf` and a random
+8-hex `X-Play-Console-Session-Id`. No cookie leaves the browser. No `leafblower`
+attestation token is part of these calls (it runs on page load only).
 
-### Getting a Chrome the tool can attach to
+Base: `https://playconsoleapps-pa.clients6.google.com/v1/developers/<devId>`
 
-Enable remote debugging on your everyday Chrome
-(`chrome://inspect/#remote-debugging`, Chrome 144+), **or** run the dedicated
-launcher and sign in once:
+| # | Request | Body | Notes |
+|---|---|---|---|
+| 0 | `GET :checkPackageNameAvailability?packageName=<package>` | — | `{"1":n}`: 1 available, 2 available (package of a deleted app on this account), 3 available on Play but not Android, 4 in use. Create only on 1 or 2, like the form; otherwise stop with nothing created |
+| 1 | `POST :createAppV2` | `{"1":{"1":"<devId>"},"2":"<name>","3":"<lang>","4":1,"5":false,"6":true,"7":true,"9":{"1":true},"11":"<package>"}` | response `{"1":{"1":{"1":"<devId>"},"2":{"1":"<appId>"}}}`; never retried (not idempotent) |
+| 2 | `POST /apps/<appId>/appSigning:autoEnrollNewApp` | `{"1":{"1":{"1":"<devId>"},"2":{"1":"<appId>"}}}` | Play App Signing; retried on 429/5xx. Calling it again on an enrolled app returns `400` with `AppSigningEnrollmentErrors` |
+| 3 | `POST /apps/<appId>/appIntegrityProtectionConfig?$httpMethod=PATCH&updateMask.paths=license_check` | `{"3":{"1":true}}` | license check on; without the two query params the server returns `400 media_request_info.request_id` |
+| 4 | `GET /apps/<appId>/setup` | — | polled every 2 s until `200` (up to `PLAY_READY_TIMEOUT`) — the dashboard's first app request |
+
+`createAppV2` fields (from the console's `CreateAppRequest` definition): `1`
+developerId · `2` title · `3` defaultLanguageCode · `4` appType · `5` paid · `6`
+appMeetsGuidelines · `7` usLawCompliant · `8` appClass (the form never sends it) ·
+`9` platformDistributionSettings `{1: distributesOnAndroid, 2: distributesOnWindows}`
+· `11` packageName.
+
+Calls 0–3 match, field for field, what the console's create form sent on
+2026-09-17 (build `play_console_ui_20260916_2240`; call 0 captured from its
+"Check availability" button, calls 1–3 by submitting the real form with all writes
+intercepted in Chrome so no app was created). Call 4 exists
+because an app created **without field 11** makes call 4 fail with
+`400 INVALID_ARGUMENT`, which the console shows as *"An unexpected error has
+occurred. Please try again. (XXXXXXXX)"*; brand-new apps can also return `403` for
+a few seconds.
+
+The tab is the tool's own (opened and always closed by it) — never a tab you are
+using, because another user of that tab can navigate it mid-request. It is used
+only once it is a fully loaded `play.google.com/console` page; a login page or a
+missing `SAPISID` cookie stops the run as "not signed in". The whole run is capped
+at `PLAY_CREATE_TIMEOUT + PLAY_READY_TIMEOUT` seconds; requests still open at the
+deadline are aborted, and if an app id was already returned it is still reported
+(exit `3`).
+
+## App content (the 10 checklist tasks the API cannot set)
 
 ```bash
-python -m playconsole.launch_chrome        # opens Chrome on :9222, dedicated profile
+python -m playconsole "My App" --package com.mycompany.myapp \
+  --privacy-policy https://mycompany.com/privacy --ads no --category LIFESTYLE \
+  --contact-email me@mycompany.com --website https://mycompany.com/support \
+  --age-bands 18_PLUS --no-data-collection --no-sign-in-required \
+  --no-financial-features --no-health-features --not-government \
+  --content-rating me@mycompany.com --show
+python -m playconsole --app-id <id> --ads yes            # later, to an existing app
+python -m playconsole --delete-app <id> --confirm-package <its package>
 ```
 
-Chrome asks **"Allow remote debugging?"** the first time click **Allow**. A
-small local relay (`playconsole.cdp_relay`, started automatically) then holds that
-one approved connection, so later runs reuse it and Chrome does **not** prompt
-again until it restarts. Stop the relay with
-`python -m playconsole.cdp_relay --stop`.
+Privacy policy, ads, category + contact, target audience, data safety, sign-in
+details, financial features, health, government apps and the IARC content rating
+are written through the console's own endpoints (`playconsole/app_content.py`,
+every request captured from the console's Save buttons and verified live on
+2026-09-17: a fresh app ended with 10 of the 11 setup tasks ticked; only the store
+listing, which needs a bundle, stayed open). The declaration flags carry only the
+"none / no" answers and the content rating only the "all other app types, all No"
+questionnaire — see GUIDE.md §5.1 before using them.
 
-## Use
+## Exit codes
 
-With `.env` filled (`PLAY_DEVELOPER_ID`, `PLAY_APP_NAME`), the whole command is:
+| Exit | Meaning |
+|---|---|
+| `0` | created and ready — app id on stdout |
+| `3` | created, but signing / integrity / dashboard check did not succeed in time — app id on stdout; **do not re-run** (it would create a second app) |
+| `1` | not created (invalid name/package, package not available, Google rejected it), **or** the message says "MAY have been created" — check the console app list before re-running |
+| `2` | `.env` / Chrome / sign-in problem, nothing sent |
+| `4` | local quota guard refused, nothing sent (`--force` skips it) |
 
-```bash
-python -m playconsole
-```
+## Rate limit
 
-Overrides on the command line:
+Google limits `createAppV2` per account (`HTTP 429 RESOURCE_EXHAUSTED`); the console's
+web form hits the same limit, and each attempt made while limited extends it.
 
-```bash
-python -m playconsole "My App" --package com.me.app --language en-GB
-python -m playconsole "My App" --form          # use the old nodriver form flow instead
-```
+The tool logs its own creates in `secrets/create_history.json` and refuses locally
+(exit `4`, nothing sent to Chrome or Google) on either of two fixed rules:
 
-Prints the **numeric app id** to stdout on success (exit 0). On a missing session
-it exits **2** with `session login required`; on any other failure it exits **1**
-and prints the reason. If a recent `429`/create means the per-account quota is
-likely still throttled, it refuses **before** touching Chrome and exits **4** with
-the time to wait — nothing is attempted and no app is created. Skip that guard for
-one run with `--force`:
+| Rule | Refuses when | Until |
+|---|---|---|
+| **5 per day** | 5 successful creates already fall in the last 24 hours | the oldest of those 5 turns 24 h old |
+| **7-day lockout** | `createAppV2` answered `429` in the last 7 days | 7 days after that 429 |
 
-```bash
-python -m playconsole "My App" --force     # only if you know the quota has reset
-```
+The longer wait applies, and the error names which rule fired and the exact
+clock time it clears. Both numbers are constants in
+[`playconsole/quota_guard.py`](playconsole/quota_guard.py) — deliberately **not**
+settings, since no `.env` can widen a limit Google enforces server-side. `--force`
+skips both. Apps created by people in the console are not in that log.
 
-**About that quota:** `createAppV2` is rate-limited **per Google account on
-Google's servers** (`HTTP 429`, `RESOURCE_EXHAUSTED`) the identical limit the
-Play Console *web UI* enforces, so if the console also refuses to create an app,
-that is the same account-level throttle, not a broken tool or account. It restores
-on its own (minutes to a few hours). No client can raise it; the guard only keeps
-you from wasting attempts, since each attempt refreshes Google's window. Tune it
-with `PLAY_QUOTA_COOLDOWN`, `PLAY_QUOTA_COOLDOWN_MAX`, `PLAY_CREATE_MIN_INTERVAL`.
+## Handoff to `deploy/`
 
-From Python:
+After exit `0` the app is listed in the console **with its package name**, Play App
+Signing is enrolled and license checking is on. Build your AAB with
+`applicationId` equal to that package and upload it with the service-account
+automation (`PLAY_SERVICE_ACCOUNT_JSON`); the create step never reads that key.
 
-```python
-import asyncio
-from playconsole import load_config
-from playconsole.create_direct import create_app_direct
+## Not supported
 
-cfg = load_config()
-app_id = asyncio.run(create_app_direct(cfg, app_name="My New App",
-                                       package="com.me.app"))
-```
-
-## Handoff — where your REST automation takes over
-
-`create_app` returns the console **numeric app id**. Note one Play-specific fact,
-stated plainly: **creating the shell does NOT set the package name.** On Play the
-`packageName` binds to the app when the **first bundle is uploaded**. So the
-sequence is:
-
-1. `create_app(...)` → app record exists (this repo).
-2. Your androidpublisher automation uploads the first AAB → the `packageName`
-   binds, and every `edits.*` call works from then on.
-
-`PLAY_SERVICE_ACCOUNT_JSON` is here for that side to read; the create step never
-touches it.
+- Game / Paid — the Game value of field 4 was never captured. Record a real
+  Game or Paid create with `python -m playconsole.capture` to add it.
+- Declarations other than "none / no", content-rating answers other than "all No",
+  target age bands under 13, the full Data-safety questionnaire (GUIDE.md §5.1).
+- Starting Chrome (you start it; see GUIDE.md §3).
+- A Play account that is not Chrome's first signed-in Google account
+  (`/u/0/` and `X-Goog-AuthUser: 0` are fixed).
 
 ## Maintenance
 
-Creating an app is **three** first-party calls (all captured from a real create),
-in order, on `playconsoleapps-pa.clients6.google.com/v1/developers/<devId>`:
+If Google changes the create flow, the request code is `_CREATE_JS` and
+`build_body()` in [`playconsole/create_app.py`](playconsole/create_app.py).
+To see what the current form sends:
 
-1. `:createAppV2` (POST) the app record. Body, for App + Free + all declarations:
-   ```json
-   {"1":{"1":"<devId>"},"2":"<name>","3":"<lang>",
-    "4":1,"5":false,"6":true,"7":true,"9":{"1":true},"11":"<package>"}
-   ```
-   Response: `{"1":{"1":{"1":"<devId>"},"2":{"1":"<newAppId>"}}}`.
-2. `/apps/<id>/appSigning:autoEnrollNewApp` (POST) — enrols **Play App Signing**.
-   Body echoes the create response: `{"1":{"1":{"1":"<devId>"},"2":{"1":"<id>"}}}`.
-3. `/apps/<id>/appIntegrityProtectionConfig` (POST, body `{"3":{"1":true}}`) —
-   enables **Play Integrity**. This one is a PATCH tunnelled over POST: it needs the
-   query params `&$httpMethod=PATCH&updateMask.paths=license_check`, without which the
-   server misroutes the body (`400 media_request_info.request_id`).
-
-Skipping 2 or 3 leaves the app created but with those sections unconfigured, so the
-tool runs all three and fails loudly (naming the created id) if any step errors.
-
-If Google changes any of this, re-capture with `python -m playconsole.capture`: it
-records the real create traffic from your own Chrome (cookies/auth redacted) to
-`secrets/captures/`, and you update the JS in
-[`create_direct.py`](playconsole/create_direct.py). That capture is also how you'd
-add Game/Paid or new declaration fields.
-
-The old form flow (`--form`) still lives in
-[`create_app.py`](playconsole/create_app.py) with its label/selector map, as a
-fallback if the direct call ever stops working.
+- `python -m playconsole.capture` records the traffic while **you** click "Create
+  app" (this creates a real app); output goes to `secrets/captures/` with cookies
+  and `Authorization` redacted.
+- To capture without creating an app, intercept `*clients6.google.com*` with
+  Chrome's `Fetch` domain and answer the write calls with `Fetch.fulfillRequest`
+  (method described in GUIDE.md, "Testing").
 
 ## Tests
 
 ```bash
-python -m pytest tests/test_create_app.py     # unit: pure logic, no browser
-python tests/verify_smoke.py                  # E2E: real Chrome vs a mock form
+python -m pytest tests/                       # unit tests (create, app content, deploy, LLM), no network
+python tests/verify_llm_smoke.py              # real `deploy manufacture` against a local NIM server
 ```
 
-- **Unit** — app-id parsing, config precedence/validation, `createAppV2` body
-  shape, the Game/Paid refusal, CDP `/json/version` probing and
-  `DevToolsActivePort` discovery. No browser, no network.
-- **E2E smoke** — spins up its own throwaway headless Chrome and a local mock
-  form the same shape as the create page, then runs the **real** form helpers
-  (find-field, trusted clicks, checkbox toggling, app-id parse, screenshot). No
-  Google, no login, no real app. Prints `VERIFIED …` or fails with the reason.
-
-**Tested:** unit + E2E executed on macOS; the Windows code path (the default
-Chrome `DevToolsActivePort` location) is audited but not executed here — run
-`python tests\verify_smoke.py` on Windows for execution proof there. The live
-Google-form selectors are confirmed by your first real run (fails loud if one
-differs).
+All pass. No test sends a request to Google (tests that reach the Chrome connection
+stub it out). The only full test of the create path is creating a throwaway app —
+see GUIDE.md, "Testing".
 
 ## Security
 
-The dedicated Chrome profile holds a live Google login — treat `secrets/` as
-credentials (git-ignored here). This automates **your own** developer account
-through the real console UI; it does not forge or bypass attestation.
+`secrets/` holds the relay token, the create log and any captures — git-ignored,
+treat it as credentials. The tool only acts on your own developer account through
+your own signed-in browser; it does not bypass Google's checks.
 
-## Deploy pipeline (`deploy/`) — see PRD.md
+## Deploy pipeline (`deploy/`)
 
 Runs **after** the shell exists and its first bundle has bound the package.
 
@@ -215,8 +189,33 @@ python -m deploy status --run-id <id>
 python -m deploy harden --run-id <id>             # root-fix proposal + regression test
 ```
 
-Self-contained: `pip install -r requirements.txt` is all it needs — no other repo
-on the path. The NVIDIA NIM client lives in [`deploy/llm.py`](deploy/llm.py) and the
+### LLM setup (manufacture only)
+
+```ini
+NVIDIA_API_KEY=nvapi-…
+NVIDIA_MODEL=nvidia/nemotron-3-super-120b-a12b   # must be a CURRENT model id
+NVIDIA_BASE_URL=https://integrate.api.nvidia.com/v1
+LLM_MAX_TOKENS=4096          # unset uses the model's default, which can truncate a
+                             # 4000-character description mid-JSON
+LLM_REQUEST_TIMEOUT=180      # 0 = no read timeout; use 0 for reasoning models
+```
+
+The model id is checked by NVIDIA **before** the key: a retired one returns
+`410 Gone … has reached its end of life`, so pick from the live list —
+`curl -s https://integrate.api.nvidia.com/v1/models | python3 -c "import json,sys;
+[print(m['id']) for m in json.load(sys.stdin)['data']]"` (public, no key). Verified
+on 2026-09-18: `nvidia/nemotron-3-super-120b-a12b`,
+`nvidia/llama-3.1-nemotron-70b-instruct`, `z-ai/glm-5.3`, `moonshotai/kimi-k3`,
+`mistralai/mistral-large-2-instruct`, `openai/gpt-oss-20b` and
+`deepseek-ai/deepseek-v4-flash-0731` all answer (401 with an invalid key), while
+`meta/llama-3.3-70b-instruct` is retired.
+
+Any NVIDIA failure (bad key, retired model, rate limit outlasting the retries,
+truncated answer) stops `manufacture` with `error: LLM: …` and exit 2; nothing is
+written.
+
+Self-contained: `pip install -r requirements.txt` is all it needs; no other repo is
+imported. The NVIDIA NIM client lives in [`deploy/llm.py`](deploy/llm.py) and the
 generate→validate→repair loop plus the listing checks in
 [`deploy/listing_text.py`](deploy/listing_text.py). Manufacture calls the LLM only
 for per-locale prose — title, short description, full description, release notes —

@@ -80,8 +80,8 @@ def discover_cdp_endpoints(cfg: Config) -> list[tuple[int, str]]:
 
 
 def chrome_ws_url(cfg: Config) -> str:
-    """The real Chrome's browser WebSocket: the configured port, then discovered
-    ones; only if none and PLAY_CDP_AUTOLAUNCH=1, a spawned dedicated Chrome."""
+    """The real Chrome's browser WebSocket: the configured port, then the ports in
+    DevToolsActivePort files. This tool never starts Chrome."""
     candidates = [(cfg.cdp_port, None)] if cfg.cdp_port else []
     candidates += discover_cdp_endpoints(cfg)
     for port, path in candidates:
@@ -90,22 +90,11 @@ def chrome_ws_url(cfg: Config) -> str:
             return info["webSocketDebuggerUrl"]
         if path and port_open(cfg.cdp_host, port):
             return f"ws://{cfg.cdp_host}:{port}{path}"
-    if not cfg.cdp_autolaunch:
-        raise CdpError(
-            "no Chrome with remote debugging found (checked PLAY_CDP_PORT and "
-            "DevToolsActivePort files). Enable chrome://inspect/#remote-debugging in "
-            "your Chrome, or run `python -m playconsole.launch_chrome`.")
-    from .launch_chrome import launch
-    port = cfg.cdp_port or 9222
-    launch(port, cfg.chrome_profile_dir)
-    deadline = time.monotonic() + cfg.launch_timeout
-    while time.monotonic() < deadline:
-        info = json_version(cfg.cdp_host, port)
-        if info and info.get("webSocketDebuggerUrl"):
-            return info["webSocketDebuggerUrl"]
-        time.sleep(0.5)
-    raise CdpError(f"launched a debug Chrome but port {port} did not open within "
-                   f"{cfg.launch_timeout:.0f}s")
+    raise CdpError(
+        "no Chrome with remote debugging found (checked PLAY_CDP_PORT and "
+        "DevToolsActivePort files). Turn on chrome://inspect/#remote-debugging in "
+        "your Chrome, or start Chrome with --remote-debugging-port=9222 and a "
+        "non-default --user-data-dir (see GUIDE.md §3).")
 
 
 def _relay_state() -> dict | None:
@@ -139,7 +128,7 @@ def ensure_relay(cfg: Config) -> str:
     print("Connecting to your Chrome — if it shows 'Allow remote debugging?', click "
           f"Allow (waiting up to {cfg.approve_timeout:.0f}s). This is asked once; "
           "later runs reuse the connection.", file=sys.stderr, flush=True)
-    deadline = time.monotonic() + cfg.approve_timeout + cfg.launch_timeout + 5
+    deadline = time.monotonic() + cfg.approve_timeout + 10
     while time.monotonic() < deadline:
         url = relay_ws_url(cfg)
         if url:

@@ -21,7 +21,7 @@
   },
   "release": {
     "track": "internal",
-    "aab_path": "build/app-release.aab",
+    "aab_path": null,
     "version_codes": [1],
     "status": "draft"
   },

@@ -1,10 +1,8 @@
 """Deterministic text machinery + the LLM repair loop for manufacture.py.
 
-Self-contained: this is the Play flow's own copy, so the pipeline ships without
-the ASC repo on the path. Only what manufacture.py uses lives here — the JSON
-parse/scrub, the field checks (length, budget, curse words, banned filler, LLM
-artifacts), the sentence-boundary trimmer, and run_agent (parse -> validate ->
-error-fed regeneration).
+Contains only what manufacture.py uses: the JSON parse/scrub, the field checks
+(length, budget, curse words, banned filler, LLM artifacts), the sentence-boundary
+trimmer, and run_agent (parse -> validate -> error-fed regeneration).
 """
 from __future__ import annotations
 
@@ -183,18 +181,6 @@ def root(word: str) -> str:
             w = w[: -len(suf)]
             break
     return w[:-1] if len(w) > 3 and w.endswith("e") else w
-
-
-def check_llm_noise(field: str, text: str) -> Findings:
-    """Backstop: fires only if a value reached the gate unscrubbed (built after
-    parse time). scrub is idempotent, so the normal path is always empty."""
-    if not isinstance(text, str) or not text:
-        return []
-    if scrub(text, multiline=field.rsplit(".", 1)[-1] in MULTILINE_FIELDS) != text:
-        return [Finding(field, "llm_noise",
-                        "contains model artifacts (em-dash, smart quotes, control tokens, "
-                        "or stray whitespace) that must be scrubbed before push")]
-    return []
 
 
 BANNED_FILLER = (
