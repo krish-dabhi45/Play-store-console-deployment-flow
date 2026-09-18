@@ -73,6 +73,28 @@ at `PLAY_CREATE_TIMEOUT + PLAY_READY_TIMEOUT` seconds; requests still open at th
 deadline are aborted, and if an app id was already returned it is still reported
 (exit `3`).
 
+## App content (the 10 checklist tasks the API cannot set)
+
+```bash
+python -m playconsole "My App" --package com.mycompany.myapp \
+  --privacy-policy https://mycompany.com/privacy --ads no --category LIFESTYLE \
+  --contact-email me@mycompany.com --website https://mycompany.com/support \
+  --age-bands 18_PLUS --no-data-collection --no-sign-in-required \
+  --no-financial-features --no-health-features --not-government \
+  --content-rating me@mycompany.com --show
+python -m playconsole --app-id <id> --ads yes            # later, to an existing app
+python -m playconsole --delete-app <id> --confirm-package <its package>
+```
+
+Privacy policy, ads, category + contact, target audience, data safety, sign-in
+details, financial features, health, government apps and the IARC content rating
+are written through the console's own endpoints (`playconsole/app_content.py`,
+every request captured from the console's Save buttons and verified live on
+2026-09-17: a fresh app ended with 10 of the 11 setup tasks ticked; only the store
+listing, which needs a bundle, stayed open). The declaration flags carry only the
+"none / no" answers and the content rating only the "all other app types, all No"
+questionnaire — see GUIDE.md §5.1 before using them.
+
 ## Exit codes
 
 | Exit | Meaning |
@@ -113,7 +135,8 @@ not run live.
 ## Not supported
 
 - Game / Paid in the default path (the Game value of field 4 is not captured) — use `--form`.
-- Deleting apps (do it in the console).
+- Declarations other than "none / no", content-rating answers other than "all No",
+  target age bands under 13, the full Data-safety questionnaire (GUIDE.md §5.1).
 - Starting Chrome (you start it; see GUIDE.md §3).
 - A Play account that is not Chrome's first signed-in Google account
   (`/u/0/` and `X-Goog-AuthUser: 0` are fixed).
@@ -135,8 +158,9 @@ To see what the current form sends:
 ## Tests
 
 ```bash
-python -m pytest tests/test_create_app.py     # 29 unit tests, no browser, no network
+python -m pytest tests/                       # unit tests (create, app content, deploy, LLM), no network
 python tests/verify_smoke.py                  # --form helpers in a throwaway headless Chrome
+python tests/verify_llm_smoke.py              # real `deploy manufacture` against a local NIM server
 ```
 
 All pass (2026-09-17). No test sends a request to Google (tests that reach the
@@ -164,6 +188,31 @@ python -m deploy deploy --spec spec.json [--yes]  # validate (dry run) -> commit
 python -m deploy status --run-id <id>
 python -m deploy harden --run-id <id>             # root-fix proposal + regression test
 ```
+
+### LLM setup (manufacture only)
+
+```ini
+NVIDIA_API_KEY=nvapi-…
+NVIDIA_MODEL=nvidia/nemotron-3-super-120b-a12b   # must be a CURRENT model id
+NVIDIA_BASE_URL=https://integrate.api.nvidia.com/v1
+LLM_MAX_TOKENS=4096          # unset uses the model's default, which can truncate a
+                             # 4000-character description mid-JSON
+LLM_REQUEST_TIMEOUT=180      # 0 = no read timeout; use 0 for reasoning models
+```
+
+The model id is checked by NVIDIA **before** the key: a retired one returns
+`410 Gone … has reached its end of life`, so pick from the live list —
+`curl -s https://integrate.api.nvidia.com/v1/models | python3 -c "import json,sys;
+[print(m['id']) for m in json.load(sys.stdin)['data']]"` (public, no key). Verified
+on 2026-09-18: `nvidia/nemotron-3-super-120b-a12b`,
+`nvidia/llama-3.1-nemotron-70b-instruct`, `z-ai/glm-5.3`, `moonshotai/kimi-k3`,
+`mistralai/mistral-large-2-instruct`, `openai/gpt-oss-20b` and
+`deepseek-ai/deepseek-v4-flash-0731` all answer (401 with an invalid key), while
+`meta/llama-3.3-70b-instruct` is retired.
+
+Any NVIDIA failure (bad key, retired model, rate limit outlasting the retries,
+truncated answer) stops `manufacture` with `error: LLM: …` and exit 2; nothing is
+written.
 
 Self-contained: `pip install -r requirements.txt` is all it needs; no other repo is
 imported. The NVIDIA NIM client lives in [`deploy/llm.py`](deploy/llm.py) and the

@@ -1,0 +1,361 @@
+"""deploy/llm.py — the REAL NvidiaClient driven over an httpx MockTransport.
+
+No network, no API key: the transport answers in-process, so the request the
+client builds (URL, headers, body), the SSE reassembly, and every retry branch
+are asserted against the client's own code. The last test runs manufacture end to
+end on this same real client, so llm.py + listing_text.py + manufacture.py are
+exercised together — that path is otherwise only ever run with a scripted fake.
+"""
+from __future__ import annotations
+
+import asyncio
+import json
+
+import httpx
+import pytest
+
+from deploy.llm import NvidiaClient, NvidiaError
+from tests.deploy.test_manufacture import EXAMPLE as EXAMPLE_PATH
+
+
+def sse(*chunks: dict, done: bool = True) -> bytes:
+    """An OpenAI-compatible stream body: one `data: {json}` line per chunk."""
+    lines = [f"data: {json.dumps(c)}" for c in chunks]
+    if done:
+        lines.append("data: [DONE]")
+    return ("\n\n".join(lines) + "\n\n").encode()
+
+
+def content(text: str) -> dict:
+    return {"choices": [{"delta": {"content": text}}]}
+
+
+def client(handler, **kw) -> NvidiaClient:
+    """A client whose only outside contact is `handler`, and whose sleeps are
+    recorded instead of slept (kw['sleep'] is set by the caller when it cares)."""
+    kw.setdefault("sleep", _never_sleep)
+    return NvidiaClient("test-key", "https://nim.test/v1", "vendor/model-1",
+                        transport=httpx.MockTransport(handler), **kw)
+
+
+async def _never_sleep(seconds):          # a test that sleeps for real is a bug
+    raise AssertionError(f"unexpected sleep({seconds})")
+
+
+def run(coro):
+    return asyncio.run(coro)
+
+
+def generate(c: NvidiaClient, *args, **kw) -> str:
+    async def go():
+        try:
+            return await c.generate(*args, **kw)
+        finally:
+            await c.aclose()
+    return run(go())
+
+
+# ------------------------------------------------------------------ happy path
+
+def test_streams_content_and_drops_reasoning_content():
+    body = sse(
+        {"choices": [{"delta": {"reasoning_content": "let me think..."}}]},
+        content('{"title": "Rel'),
+        {"choices": []},                                   # terminal usage chunk
+        content('ay"}'),
+        {"choices": [{"delta": {"content": None, "finish_reason": "stop"}}]},
+    )
+    out = generate(client(lambda r: httpx.Response(200, content=body)), "sys", "user")
+    assert out == '{"title": "Relay"}'                     # reasoning never returned
+
+
+def test_request_url_headers_and_body():
+    seen = {}
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen["url"] = str(request.url)
+        seen["auth"] = request.headers.get("authorization")
+        seen["body"] = json.loads(request.content)
+        return httpx.Response(200, content=sse(content("ok")))
+
+    generate(client(handler), "SYSTEM", "USER")
+    assert seen["url"] == "https://nim.test/v1/chat/completions"
+    assert seen["auth"] == "Bearer test-key"
+    assert seen["body"] == {
+        "model": "vendor/model-1",
+        "messages": [{"role": "system", "content": "SYSTEM"},
+                     {"role": "user", "content": "USER"}],
+        "temperature": 0.7,
+        "stream": True,
+    }                                                      # no max_tokens when unset
+
+
+@pytest.mark.parametrize("base,expected", [
+    ("https://nim.test/v1", "https://nim.test/v1/chat/completions"),
+    ("https://nim.test/v1/", "https://nim.test/v1/chat/completions"),
+    ("https://nim.test/v1/chat/completions", "https://nim.test/v1/chat/completions"),
+])
+def test_base_url_normalised_without_duplicating_the_path(base, expected):
+    seen = {}
+
+    def handler(request):
+        seen["url"] = str(request.url)
+        return httpx.Response(200, content=sse(content("ok")))
+
+    c = NvidiaClient("k", base, "m", transport=httpx.MockTransport(handler), sleep=_never_sleep)
+    generate(c, "s", "u")
+    assert seen["url"] == expected
+
+
+def test_temperature_override_and_max_tokens():
+    seen = {}
+
+    def handler(request):
+        seen["body"] = json.loads(request.content)
+        return httpx.Response(200, content=sse(content("ok")))
+
+    generate(client(handler, max_tokens=256), "s", "u", temperature=0.1)
+    assert seen["body"]["temperature"] == 0.1 and seen["body"]["max_tokens"] == 256
+
+
+def test_repair_feedback_is_appended_to_the_user_prompt():
+    seen = {}
+
+    def handler(request):
+        seen["messages"] = json.loads(request.content)["messages"]
+        return httpx.Response(200, content=sse(content("ok")))
+
+    generate(client(handler), "sys", "write a listing", "title too long: 36 > 30")
+    user = seen["messages"][1]["content"]
+    assert user.startswith("write a listing")
+    assert "title too long: 36 > 30" in user and "rejected" in user
+    assert seen["messages"][0]["content"] == "sys"         # system prompt untouched
+
+
+# ------------------------------------------------------------------ retries
+
+def test_429_honours_retry_after_then_succeeds():
+    slept, calls = [], []
+
+    def handler(request):
+        calls.append(1)
+        if len(calls) == 1:
+            return httpx.Response(429, headers={"Retry-After": "7"}, content=b"slow down")
+        return httpx.Response(200, content=sse(content("second try")))
+
+    c = client(handler, sleep=lambda s: _record(slept, s))
+    assert generate(c, "s", "u") == "second try"
+    assert slept == [7.0] and len(calls) == 2
+
+
+def test_429_without_retry_after_uses_the_backoff():
+    slept = []
+
+    def handler(request):
+        return httpx.Response(429, content=b"") if len(slept) < 1 else httpx.Response(
+            200, content=sse(content("ok")))
+
+    c = client(handler, retry_backoff_seconds=1.5, sleep=lambda s: _record(slept, s))
+    assert generate(c, "s", "u") == "ok"
+    assert slept == [1.5]
+
+
+def test_5xx_backoff_doubles_and_is_capped_then_succeeds():
+    slept, calls = [], []
+
+    def handler(request):
+        calls.append(1)
+        if len(calls) <= 3:
+            return httpx.Response(503, content=b"upstream busy")
+        return httpx.Response(200, content=sse(content("finally")))
+
+    c = client(handler, retry_backoff_seconds=1.0, retry_backoff_cap_seconds=3.0,
+               sleep=lambda s: _record(slept, s))
+    assert generate(c, "s", "u") == "finally"
+    assert slept == [1.0, 2.0, 3.0]                        # doubled, then capped
+
+
+def test_4xx_raises_at_once_and_sends_one_request():
+    calls = []
+
+    def handler(request):
+        calls.append(1)
+        return httpx.Response(400, content=b'{"error":"bad model"}')
+
+    with pytest.raises(NvidiaError, match=r"NVIDIA 400.*bad model"):
+        generate(client(handler), "s", "u")
+    assert len(calls) == 1                                 # 4xx is never retried
+
+
+def test_transport_errors_are_retried_then_exhausted_with_the_last_error():
+    slept, calls = [], []
+
+    def handler(request):
+        calls.append(1)
+        raise httpx.ConnectError("connection refused")
+
+    c = client(handler, max_retries=3, retry_backoff_seconds=0.5,
+               sleep=lambda s: _record(slept, s))
+    with pytest.raises(NvidiaError, match=r"exhausted 3 attempts.*connection refused"):
+        generate(c, "s", "u")
+    assert len(calls) == 3 and slept == [0.5, 1.0]         # no sleep after the last try
+
+
+def test_unusable_base_url_fails_before_any_request():
+    """A base URL with no scheme. Uses the REAL transport on purpose: that is where
+    httpx raises UnsupportedProtocol, which is the branch llm.py handles. The host
+    is `.invalid`, a TLD that can never resolve, and httpx refuses the URL before
+    opening a socket, so no request leaves the machine either way."""
+    c = NvidiaClient("k", "nim.invalid/v1", "m", sleep=_never_sleep)
+    with pytest.raises(NvidiaError, match="NVIDIA_BASE_URL is not a usable endpoint URL"):
+        generate(c, "s", "u")
+
+
+# ------------------------------------------------------------------ bad streams
+
+def test_empty_completion_raises():
+    body = sse({"choices": [{"delta": {"reasoning_content": "thought only"}}]})
+    with pytest.raises(NvidiaError, match="empty streamed completion"):
+        generate(client(lambda r: httpx.Response(200, content=body)), "s", "u")
+
+
+def test_chunk_without_choices_raises_with_the_payload():
+    body = b'data: {"error": {"message": "context length"}}\n\n'
+    with pytest.raises(NvidiaError, match=r"unexpected stream chunk shape.*context length"):
+        generate(client(lambda r: httpx.Response(200, content=body)), "s", "u")
+
+
+def test_stream_that_stops_at_done_without_content_raises():
+    with pytest.raises(NvidiaError, match="empty streamed completion"):
+        generate(client(lambda r: httpx.Response(200, content=b"data: [DONE]\n\n")), "s", "u")
+
+
+def test_non_data_lines_are_ignored():
+    body = (b": keep-alive comment\n\n"
+            b"event: message\n"
+            + sse(content("value")))
+    assert generate(client(lambda r: httpx.Response(200, content=body)), "s", "u") == "value"
+
+
+def test_truncated_answer_is_named_not_left_as_invalid_json():
+    """finish_reason=length means the model ran out of output tokens. Without this,
+    the cut-off text reaches the repair loop as 'not valid JSON' and every retry
+    asks for the same too-long answer again."""
+    body = sse(content('{"title": "Relay", "description": "aaaa'),
+               {"choices": [{"delta": {}, "finish_reason": "length"}]})
+    with pytest.raises(NvidiaError, match=r"output-token limit.*truncated.*LLM_MAX_TOKENS"):
+        generate(client(lambda r: httpx.Response(200, content=body)), "s", "u")
+
+
+def test_finish_reason_stop_is_not_treated_as_truncation():
+    body = sse(content('{"title": "Relay"}'),
+               {"choices": [{"delta": {}, "finish_reason": "stop"}]})
+    out = generate(client(lambda r: httpx.Response(200, content=body)), "s", "u")
+    assert out == '{"title": "Relay"}'
+
+
+def test_build_llm_client_maps_the_config_onto_the_client():
+    from deploy.config import DeployConfig
+    from deploy.manufacture import build_llm_client
+    cfg = DeployConfig(nvidia_api_key="k-123", nvidia_model="vendor/m",
+                       nvidia_base_url="https://nim.example/v1",
+                       llm_temperature_content=0.3, llm_request_timeout=0, llm_max_tokens=4096)
+    c = build_llm_client(cfg)
+    try:
+        assert c._url == "https://nim.example/v1/chat/completions"
+        assert (c._api_key, c._model, c._temperature) == ("k-123", "vendor/m", 0.3)
+        assert c._max_tokens == 4096 and c._http.timeout.read is None
+    finally:
+        run(c.aclose())
+
+
+def test_manufacture_cli_reports_an_llm_failure_instead_of_a_traceback(tmp_path, monkeypatch, capsys):
+    """A bad key/model surfaces as NvidiaError; the CLI must print it and exit 2."""
+    import deploy.cli as cli
+    from deploy.llm import NvidiaError as _NvidiaError
+
+    inp = tmp_path / "in.json"
+    inp.write_text((EXAMPLE_PATH).read_text())
+
+    def boom(cfg, parsed_input):
+        raise _NvidiaError("NVIDIA 401: b'{\"detail\":\"invalid api key\"}'")
+    monkeypatch.setattr(cli, "load_config", lambda env: __import__(
+        "deploy.config", fromlist=["DeployConfig"]).DeployConfig())
+    monkeypatch.setattr("deploy.manufacture.manufacture", boom)
+    out = tmp_path / "spec.json"
+    code = cli.main(["manufacture", "--input", str(inp), "--out", str(out)])
+    err = capsys.readouterr().err
+    assert code == 2 and not out.exists()
+    assert err.startswith("error: LLM:") and "invalid api key" in err
+
+
+# ------------------------------------------------------------------ timeouts
+
+def test_request_timeout_zero_disables_the_read_timeout_but_not_connect():
+    c = client(lambda r: httpx.Response(200, content=sse(content("x"))), request_timeout=0)
+    try:
+        assert c._http.timeout.read is None and c._http.timeout.write is None
+        assert c._http.timeout.connect == 15.0
+    finally:
+        run(c.aclose())
+
+
+def test_finite_request_timeout_is_applied_to_read():
+    c = client(lambda r: httpx.Response(200, content=sse(content("x"))), request_timeout=42.0)
+    try:
+        assert c._http.timeout.read == 42.0 and c._http.timeout.connect == 15.0
+    finally:
+        run(c.aclose())
+
+
+# ------------------------------------------------------------------ with manufacture
+
+def test_manufacture_runs_end_to_end_on_the_real_client(tmp_path):
+    """The whole manufacture path on the real NvidiaClient: a first answer that
+    breaks two rules, the repair loop feeding both back, then a good answer."""
+    from deploy.config import DeployConfig
+    from deploy.manufacture import manufacture
+    from deploy.spec import PlayInput
+    from tests.deploy.test_manufacture import DESCRIPTION, EXAMPLE, GOOD
+
+    aab = tmp_path / "app-release.aab"
+    aab.write_bytes(b"aab")
+    raw = json.loads(EXAMPLE.read_text())
+    raw["release"]["aab_path"] = str(aab)
+    inp = PlayInput.model_validate(raw)
+
+    bad = {**GOOD, "title": "Best Relay Habit Tracker For Streaks",
+           "shortDescription": "A seamless way to keep streaks going through skips."}
+    answers = [json.dumps(bad), json.dumps(GOOD)]
+    prompts = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        prompts.append(json.loads(request.content)["messages"][1]["content"])
+        # split the answer over several chunks — the client must reassemble it
+        text = answers[len(prompts) - 1]
+        chunks = [content(text[i:i + 40]) for i in range(0, len(text), 40)]
+        return httpx.Response(200, content=sse(*chunks))
+
+    c = client(handler)
+    try:
+        spec = manufacture(DeployConfig(llm_max_attempts=3), inp, client=c)
+    finally:
+        run(c.aclose())
+
+    assert len(prompts) == 2
+    feedback = prompts[1]
+    assert "listing.title" in feedback and "30" in feedback      # length rule
+    assert "'Best'" in feedback                                   # Play promo rule
+    assert "seamless" in feedback                                 # banned filler
+    listing = spec.listings["en-US"]
+    assert listing.title == GOOD["title"]
+    assert listing.full_description == DESCRIPTION                # newlines survived
+    assert spec.package_name == "bz.relay.app"
+
+
+def _record(slept: list, seconds: float):
+    slept.append(seconds)
+
+    async def noop():
+        return None
+    return noop()

@@ -166,24 +166,106 @@ The app id is the only thing on **stdout** (safe to capture with
 
 | Exit | Meaning | stdout | What to do |
 |---|---|---|---|
-| `0` | app created, signing + integrity set, dashboard loads | app id | continue with §5 |
-| `3` | app **was created**, but signing, integrity, or the dashboard check did not succeed in time | app id | open the `dashboard:` link printed on stderr and check the app. **Do not re-run the same command** — that creates a second app |
+| `0` | app created, signing + integrity set, dashboard loads (and every requested content write returned 200) | app id | continue with §5 |
+| `3` | app **was created**, but signing, integrity, or the dashboard check did not succeed in time — or a content write after the create failed (the message names it) | app id | open the `dashboard:` link printed on stderr and check the app. **Do not re-run the same command** — that creates a second app |
 | `1` | no app was created: bad/missing/too-long package or name, package not available (`package name is already in use …`), `--game`/`--paid` without `--form`, or `createAppV2` rejected (message shows the HTTP status and Google's error body) | — | fix the reason and re-run |
 | `1` | the message says **"The app MAY have been created"** (interrupted or timed out before an id came back) | — | check the console app list for the name **before** re-running |
 | `2` | setup problem: bad `.env` value, no app name, Chrome not signed in (`session login required`), or no reachable Chrome | — | fix what the message names (§2, §3) |
 | `4` | refused by the local cooldown guard — **nothing was sent** | — | wait until the printed clock time, or add `--force` |
 
-## 5. After the app exists — handoff
+## 5. App content — push it in the same run, or later
 
-At exit `0` the app is registered in the console with its package name (it
-already appears in the app list with that package), Play App Signing is enrolled
-and license checking is enabled. Next:
+The console's "Set up your app" checklist has 11 tasks. The androidpublisher API
+has no field for 10 of them; this tool writes them through the console's own
+endpoints (same signed-in Chrome, same auth as the create). Verified live on
+2026-09-17 on a fresh app: all ten came back ticked on the dashboard; only **Set
+up your Store Listing** stayed open (it needs a bundle — see §5.2).
 
-1. Build your AAB with `applicationId` exactly equal to the package you passed.
-2. Upload it with your service-account `androidpublisher` automation
-   (`PLAY_SERVICE_ACCOUNT_JSON`); the create step never reads that key.
-3. Store listing, content declarations and releases continue from there — see
-   `deploy/` in [README.md](README.md#deploy-pipeline-deploy).
+```bash
+# create + everything in one command (46 s on 2026-09-17):
+python -m playconsole "My App" --package com.mycompany.myapp \
+  --privacy-policy https://mycompany.com/privacy \
+  --ads no --category LIFESTYLE \
+  --contact-email me@mycompany.com --website https://mycompany.com/support \
+  --age-bands 18_PLUS --no-data-collection \
+  --no-sign-in-required --no-financial-features --no-health-features --not-government \
+  --content-rating me@mycompany.com --show
+
+# or later, to an app that already exists:
+python -m playconsole --app-id 4975173526097089771 --ads yes --category TOOLS --show
+```
+
+Every value is validated locally first (in the create run, before the create), so a
+typo cannot leave a new app half-configured. The writes are sent in the order below
+through one tab; the first non-200 stops the run and names the step. `--show` (or
+any write) prints the app's current content afterwards, read back from the console.
+
+| Checklist task | Option | Request (base `…/v1/developers/<devId>/apps/<appId>`) |
+|---|---|---|
+| Set privacy policy | `--privacy-policy URL` | `PATCH /privacyPolicy?updateMask.paths=url` `{"1": URL}` |
+| Ads | `--ads yes\|no` | `PATCH /adsDeclaration?updateMask.paths=developer_declaration` `{"1": 2}` yes / `{"1": 1}` no |
+| Select an app category | `--category NAME` | `PATCH /storesettings?updateMask.paths=app_category` `{"1": appRef, "3": {"1": enum}}` — names in `app_content.APP_CATEGORIES` (32 app + 18 game) |
+| …and provide contact details | `--contact-email`, `--contact-phone`, `--website` | `PATCH /storesettings?updateMask.paths=app_contact_information` `{"1": appRef, "4": {"1": email, "2": phone, "3": website}}` |
+| Target audience | `--age-bands 13_15 16_17 18_PLUS` | `PATCH /targetAudienceContent?updateMask.paths=<7 paths>` `{"1": [bands], "2": {}, "11": true, "12": 0}` |
+| Data safety | `--no-data-collection` | `PATCH /declarations/POLICY_DECLARATION_ID_PSL` question 5 = false |
+| Sign-in details (app access) | `--no-sign-in-required` | `PATCH /testingCredentials?updateMask.paths=android_testing_consent,credentials,login_required` `{"1": false, "3": true}` |
+| Financial features | `--no-financial-features` | `PATCH /declarations/POLICY_DECLARATION_ID_FINANCE` question 87 → [130] |
+| Health | `--no-health-features` | `PATCH /declarations/POLICY_DECLARATION_ID_HEALTH` question 185 → [330] |
+| Government apps | `--not-government` | `PATCH /declarations/POLICY_DECLARATION_ID_GOVERNMENT_APPS` question 78 = false |
+| Content rating | `--content-rating EMAIL` | `POST /contentRating:startFilledQuestionnaire` → `PATCH /contentRating/<qId>/filledIarcQuestionnaire` (10 answers) → `POST …:calculate` → `POST …:applyRating` |
+
+All PATCHes are `POST` with `?$httpMethod=PATCH`; `appRef` =
+`{"1":{"1":"<devId>"},"2":{"1":"<appId>"}}`. Every body is the one the console's
+own **Save** button sent (captured with the writes intercepted), then replayed
+live and read back. Full detail and read-back calls: the docstring of
+[`playconsole/app_content.py`](playconsole/app_content.py).
+
+### 5.1 What each declaration means — read before using it
+
+The tool only carries the **"none / no"** answer for the declaration pages,
+because those are the only answers that were captured:
+
+- `--no-data-collection` declares the app **collects and shares no** required user
+  data type. If your app sends any user data off the device, do not use it — fill
+  the Data safety form in the console.
+- `--no-sign-in-required` declares **no part of the app is restricted** (no login,
+  no paid content needed to review it). Otherwise, enter the test credentials in
+  the console.
+- `--no-financial-features`, `--no-health-features`, `--not-government` declare the
+  app has none of those features / is not a government app.
+- `--content-rating EMAIL` fills the IARC questionnaire as **"All other app
+  types"** with every content question answered **No** (questionnaire version
+  10.0; result: Everyone / PEGI 3 / USK All ages / Rated for 3+). Games, social/
+  communication apps, or any app with user-generated content, purchases, location
+  sharing, violence, etc. must answer differently — do that in the console. A
+  different questionnaire version is refused, not guessed.
+- `--age-bands`: only `13_15`, `16_17`, `18_PLUS`. Any band under 13 adds the
+  Families-policy steps, whose requests were not captured, so they are refused.
+
+The console then shows "Change saved. Send for review in Publishing overview" —
+nothing is sent for review by this tool.
+
+### 5.2 What still needs a build: store listing, bundle, release
+
+Those go through the service-account `androidpublisher` API (`deploy/`). That
+part could **not** be run on 2026-09-17: `secrets/play-service-account.json` does
+not exist and no `.aab` is on this machine. Also, `deploy/`'s Data-safety CSV is a
+placeholder that Google rejects (see `deploy/manufacture.py`), so keep using
+`--no-data-collection` (or the console) for data safety.
+
+Once `secrets/play-service-account.json` and an `.aab` exist: `python -m deploy
+manufacture --input <play.json>` → `plan` → `deploy` (README, "Deploy pipeline").
+
+### 5.3 Delete a never-published app
+
+```bash
+python -m playconsole --delete-app 4973645392773652346 --confirm-package com.zze2e.t1789650662
+```
+
+Reads the app first and refuses unless `--confirm-package` equals its package
+(`POST /apps/<id>/deleteV2?$httpMethod=DELETE {"1": appRef}`). Verified live: the
+wrong package is refused with the app's real name and package printed; the right
+one deletes.
 
 ## 6. Rate limit and the cooldown guard
 
@@ -232,7 +314,8 @@ returned in 8 s. Game / Paid were not run live.
 
 - **Game or Paid in the default path** (exit 1) — the Game value of `createAppV2`
   field 4 has not been captured. Use `--form`.
-- **Deleting apps** — no `--delete`; delete never-published apps in the console.
+- **Declarations other than "none / no"**, IARC answers other than "all No", age
+  bands under 13, the full Data-safety questionnaire (§5.1).
 - **Starting Chrome** — see §3.
 - **A Play account that is not Chrome's first signed-in Google account** — the
   tool always uses `/u/0/` and `X-Goog-AuthUser: 0`.
@@ -273,7 +356,10 @@ except PlayConsoleError as e:     # includes QuotaCooldown and SessionExpired
 python -m pytest tests/test_create_app.py      # or: python tests/test_create_app.py
 ```
 
-29 tests, all passing on 2026-09-17. They cover: config parsing; the
+`tests/test_create_app.py` (29) + `tests/test_app_content.py` (14), all passing on
+2026-09-17. test_app_content pins every content request body against the captured
+ones, the enums, the validation, the IARC chain and the read-back decoder.
+test_create_app covers: config parsing; the
 `createAppV2` body; name/package validation and length limits (and that they run
 before the cooldown guard or any Chrome connection, in both paths); Game/Paid
 refusal; cooldown maths; every result case (not signed in → exit 2, package
@@ -298,8 +384,8 @@ Prints `VERIFIED: …`.
 
 ### Level 3 — real test app (the only full test of the default path)
 
-This creates a real app, so run it only after changing `playconsole/create_app.py`, and
-delete the app afterwards:
+This creates a real app, so run it only after changing `playconsole/create_app.py`
+or `playconsole/app_content.py`, and delete the app afterwards (§5.3):
 
 ```bash
 TS=$(date +%s)
@@ -311,7 +397,7 @@ Pass criteria:
 1. exit `0`, a `ready:` line, and one numeric id on stdout;
 2. open the `ready:` link: the dashboard loads **without** the "unexpected error"
    banner and the title is `Dashboard | zz-test-delete-me <TS>`;
-3. delete the app in the console afterwards.
+3. delete it: `python -m playconsole --delete-app <id> --confirm-package com.zztest.deleteme$TS`.
 
 ### Checking a request change without creating an app
 

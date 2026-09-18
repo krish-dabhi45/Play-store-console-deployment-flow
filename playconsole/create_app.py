@@ -257,6 +257,90 @@ _CREATE_JS = r"""
 """
 
 
+# Generic in-page runner for the console's other endpoints (app_content.py): the
+# same SAPISIDHASH + $httpHeaders auth as _CREATE_JS, one fetch per call, in
+# order. calls: [{method, url, body, query}]; returns [[status, text], ...].
+# Bounded by budgetMs like the create; never returns the cookie or the hash.
+_RPC_JS = r"""
+(async ({apiKey, sessionId, calls, budgetMs}) => {
+  const deadline = Date.now() + budgetMs;
+  const jar = document.cookie.split('; ');
+  const cookie = jar.find(x => x.startsWith('SAPISID='))
+              || jar.find(x => x.startsWith('__Secure-3PAPISID='));
+  if (!cookie) return {signedOut: true, results: []};
+  const sapisid = cookie.slice(cookie.indexOf('=') + 1);
+  const results = [];
+  for (const c of calls) {
+    const ts = Date.now();
+    const digest = await crypto.subtle.digest('SHA-1',
+        new TextEncoder().encode(ts + ' ' + sapisid + ' https://play.google.com'));
+    const hash = Array.from(new Uint8Array(digest))
+        .map(b => b.toString(16).padStart(2, '0')).join('');
+    const headerLines = [
+      'Content-Type:application/json+protobuf',
+      'X-Goog-AuthUser:0',
+      'Authorization:SAPISIDHASH ' + ts + '_' + hash,
+      'X-Goog-Api-Key:' + apiKey,
+      'X-Play-Console-Session-Id:' + sessionId,
+    ];
+    const url = c.url + '?%24httpHeaders='
+        + encodeURIComponent(headerLines.join('\r\n') + '\r\n') + (c.query || '');
+    const init = c.method === 'GET'
+      ? {method: 'GET', credentials: 'include'}
+      : {method: 'POST', credentials: 'include',
+         headers: {'Content-Type': 'text/plain;charset=UTF-8'}, body: JSON.stringify(c.body)};
+    const left = deadline - Date.now();
+    if (left <= 0) { results.push([0, 'time budget exhausted before this call']); continue; }
+    try {
+      const resp = await fetch(url, {...init, signal: AbortSignal.timeout(left)});
+      results.push([resp.status, (await resp.text()).slice(0, 200000)]);
+    } catch (e) {
+      results.push([0, 'request failed: ' + e]);
+    }
+  }
+  return {signedOut: false, results};
+})(__ARGS__)
+"""
+
+
+async def console_rpc(cfg: Config, calls: list[dict], *, timeout: float | None = None
+                      ) -> list[tuple[int, str]]:
+    """Run console API calls inside a dedicated signed-in Play Console tab.
+
+    calls: [{"method": "GET"|"POST", "url": full url without $httpHeaders,
+             "body": json-able or None, "query": "&extra=params" or ""}].
+    Returns [(http status, response text)] in order; status 0 = not sent/failed.
+    Raises SessionExpired if Chrome is not signed in."""
+    budget = timeout if timeout is not None else cfg.create_timeout
+    cdp = await Cdp.connect(cfg)
+    tab: dict | None = None
+    try:
+        tab = await _open_console_tab(cdp, cfg)
+        args = {"apiKey": _API_KEY, "sessionId": tab["console_session"], "calls": calls,
+                "budgetMs": int(budget * 1000)}
+        try:
+            res = await cdp.send("Runtime.evaluate", {
+                "expression": _RPC_JS.replace("__ARGS__", json.dumps(args)),
+                "awaitPromise": True, "returnByValue": True},
+                tab["cdp_session"], timeout=budget + 15)
+        except asyncio.TimeoutError:
+            raise PlayConsoleError(f"console calls did not return within {budget + 15:.0f}s "
+                                   f"(PLAY_CREATE_TIMEOUT)") from None
+        if "exceptionDetails" in res:
+            det = res["exceptionDetails"]
+            raise PlayConsoleError("console call raised in the page: "
+                                   + (det.get("exception", {}).get("description") or det.get("text") or str(det)))
+        value = res["result"]["value"]
+        if value.get("signedOut"):
+            raise SessionExpired(
+                f"session login required — the Play Console tab has no SAPISID cookie. Sign in "
+                f"at {_CONSOLE_URL} in that browser, then re-run.")
+        return [(int(st), txt) for st, txt in value["results"]]
+    finally:
+        await _close_tab(cdp, tab["target_id"] if tab else None)
+        await cdp.close()
+
+
 async def create_app_direct(cfg: Config, *, app_name: str, language: str | None = None,
                             package: str | None = None, is_game: bool = False,
                             is_free: bool = True, force: bool = False) -> str:

@@ -50,10 +50,9 @@ TITLE_MIN = 20                                      # of 30
 SHORT_DESCRIPTION_MIN = 60                          # of 80
 FULL_DESCRIPTION_MIN = 700                          # of 4000
 
-# The answer keys are "description" / "whatsNew", not Play's "fullDescription" /
-# "releaseNotes", on purpose: listing_text.parse_json scrubs every string and
+# The answer keys are "description" / "whatsNew", not Play's "fullDescription" / "releaseNotes", on purpose: listing_text.parse_json scrubs every string and
 # keeps line breaks ONLY for keys in MULTILINE_FIELDS ({description, whatsNew}).
-# Under Play's names every paragraph and bullet would be flattened into one line.
+
 PLAY_CONTENT = f"""You are a Google Play store listing copywriter. You write one Google Play store listing in JSON, from the supplied app description, in the language of the given locale.
 
 CORE DIRECTIVES
@@ -216,7 +215,8 @@ def build_llm_client(cfg: DeployConfig) -> NvidiaClient:
         raise ManufactureError(f"NVIDIA_MODEL is not set (got {cfg.nvidia_model!r}). Set it in .env.")
     return NvidiaClient(cfg.nvidia_api_key, cfg.nvidia_base_url, cfg.nvidia_model,
                         temperature=cfg.llm_temperature_content,
-                        request_timeout=cfg.llm_request_timeout)
+                        request_timeout=cfg.llm_request_timeout,
+                        max_tokens=cfg.llm_max_tokens)
 
 
 def manufacture(cfg: DeployConfig, inp: PlayInput, client=None) -> DeploymentSpec:

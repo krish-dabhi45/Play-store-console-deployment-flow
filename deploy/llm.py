@@ -115,8 +115,14 @@ class NvidiaClient:
     async def _collect_stream(r: httpx.Response) -> str:
         """Reassemble an OpenAI-compatible SSE stream (`data: {...}` lines,
         terminated by `data: [DONE]`). Keeps `delta.content`; a reasoning model's
-        `delta.reasoning_content` is read and dropped, never returned."""
+        `delta.reasoning_content` is read and dropped, never returned.
+
+        `finish_reason: length` means the model hit its output-token limit, so the
+        answer is cut off mid-JSON. That is reported here: otherwise it reaches the
+        repair loop as "output was not valid JSON", which re-asks for the same
+        too-long answer until the attempts run out."""
         chunks: list[str] = []
+        finish_reason = None
         async for line in r.aiter_lines():
             if not line.startswith("data:"):
                 continue
@@ -129,10 +135,16 @@ class NvidiaClient:
                 raise NvidiaError(f"unexpected stream chunk shape: {payload[:200]}") from e
             if not choices:
                 continue  # terminal usage chunk carries "choices": []
+            finish_reason = choices[0].get("finish_reason") or finish_reason
             piece = choices[0].get("delta", {}).get("content")
             if piece:
                 chunks.append(piece)
         text = "".join(chunks).strip()
+        if finish_reason == "length":
+            raise NvidiaError(
+                f"the model stopped at its output-token limit (finish_reason=length) after "
+                f"{len(text)} characters, so the answer is truncated. Raise LLM_MAX_TOKENS "
+                f"(a full listing needs room for a 4000-character description).")
         if not text:
             raise NvidiaError("empty streamed completion")
         return text

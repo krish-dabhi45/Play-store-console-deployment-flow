@@ -39,6 +39,8 @@ class DeployConfig(BaseModel):
     llm_temperature_content: float = 0.7
     llm_max_attempts: int = 3
     llm_request_timeout: float = 180.0      # <= 0 disables read timeout (reasoning models)
+    llm_max_tokens: int | None = None       # output-token cap; unset = the model's own
+                                            # default, which can truncate a full listing
 
     @field_validator("target_track")
     @classmethod
@@ -63,6 +65,7 @@ _ENV = {
     "llm_temperature_content": "LLM_TEMPERATURE_CONTENT",
     "llm_max_attempts": "LLM_MAX_ATTEMPTS",
     "llm_request_timeout": "LLM_REQUEST_TIMEOUT",
+    "llm_max_tokens": "LLM_MAX_TOKENS",
 }
 
 
