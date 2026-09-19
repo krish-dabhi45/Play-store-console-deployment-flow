@@ -3,8 +3,7 @@ import pytest
 from pydantic import ValidationError
 
 from deploy.executor.client import details_to_body, listing_to_body, release_to_body
-from deploy.manufacture import render_data_safety_csv
-from deploy.spec import AppDetails, DataCollectionFact, DataSafety, Listing, Release
+from deploy.spec import AppDetails, DataSafety, Listing, Release
 from deploy.validate import ValidationHalt, validate_spec
 
 from .conftest import DETAILS, make_spec
@@ -114,13 +113,6 @@ def test_data_safety_needs_header():
         DataSafety(safety_labels_csv="header only")
 
 
-def test_data_safety_csv_is_verbatim_facts():
-    facts = [DataCollectionFact(data_type="Email, address", collected=True, shared=True,
-                                purpose=["Account", "Analytics"], optional=True)]
-    assert render_data_safety_csv(facts) == ('data_type,collected,shared,purpose,optional\n'
-                                             '"Email, address",TRUE,TRUE,Account|Analytics,TRUE\n')
-
-
 def test_api_bodies_use_discovery_field_names(spec):
     assert listing_to_body(spec.listings["en-US"]).keys() == {
         "language", "title", "shortDescription", "fullDescription"}
@@ -130,3 +122,43 @@ def test_api_bodies_use_discovery_field_names(spec):
     assert body["versionCodes"] == ["42"]          # int64 -> STRINGS
     assert "userFraction" not in body               # completed => no fraction
     assert body["releaseNotes"] == [{"language": "en-US", "text": "First internal build."}]
+
+
+@pytest.mark.parametrize("title", [
+    "Best Habit Tracker", "Top Habit Tracker", "#1 Habit Tracker", "Popular Habit Tracker",
+    "New Habit Tracker", "Editor's Choice Habits", "Free Habit Tracker", "Habit Tracker Sale",
+    "Habits 10% Off", "Habits Cash Back", "Habits Limited Time", "Habits App of the Year"])
+def test_each_policy_term_is_rejected(title):
+    from deploy.validate import title_rules
+    assert [e.code for e in title_rules(title)] == ["listing.title.promo_term"]
+
+
+def test_brand_word_is_exempt_from_the_policy_terms():
+    from deploy.validate import title_rules
+    assert title_rules("New York Transit: Subway Map", brand="New York Transit") == []
+    assert [e.code for e in title_rules("New York Transit: Subway Map")] == ["listing.title.promo_term"]
+
+
+def test_all_caps_and_repeated_specials_are_rejected_unless_the_name():
+    from deploy.validate import title_rules
+    assert [e.code for e in title_rules("HABIT TRACKER")] == ["listing.title.all_caps"]
+    assert title_rules("NASA: Space Photos", brand="NASA") == []
+    assert [e.code for e in title_rules("Habits!! Tracker")] == ["listing.title.repeated_special"]
+    assert title_rules("C++ Tutor: Learn Code", brand="C++ Tutor") == []
+
+
+def test_policy_terms_still_have_no_substring_false_positives():
+    """The widened pattern must not fire inside a word: 'renew' is not 'new',
+    'unpopular' is not 'popular', 'Newton' is not 'new'."""
+    from deploy.validate import title_rules
+    for title in ("Renew: Lease Reminders", "Newton: Physics Lab", "Topaz Photo Editor",
+                  "Freestyle Lap Timer", "Discounted? Budget Notes"):
+        assert title_rules(title) == [], title
+
+
+def test_spec_gate_exempts_the_registered_name(cfg):
+    """validate_spec passes app_name through, so a brand that looks like a promo
+    term survives the final gate exactly as it survives the repair loop."""
+    spec = make_spec(title="New York Transit: Map")
+    assert "listing.title.promo_term" in _codes(cfg, spec)
+    validate_spec(cfg, spec.model_copy(update={"app_name": "New York Transit"}))

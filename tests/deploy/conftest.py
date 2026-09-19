@@ -13,9 +13,7 @@ import pytest
 from googleapiclient.errors import HttpError
 
 from deploy.config import DeployConfig
-from deploy.manufacture import render_data_safety_csv
-from deploy.spec import (AppDetails, DataCollectionFact, DataSafety, DeploymentSpec, Listing,
-                         Release, TrackSpec)
+from deploy.spec import AppDetails, DataSafety, DeploymentSpec, Listing, Release, TrackSpec
 
 _UNSET = object()
 
@@ -83,8 +81,6 @@ DETAILS = AppDetails(contact_email="dev@acme.com", contact_website="https://acme
 
 def make_spec(title="Habits: Streak Tracker", track="internal", aab_path=None, images=None,
               **release_kw) -> DeploymentSpec:
-    facts = [DataCollectionFact(data_type="App interactions", collected=True, shared=False,
-                                purpose=["Analytics"], optional=False)]
     release = {"version_codes": [42], "status": "completed",
                "release_notes": {"en-US": "First internal build."}, **release_kw}
     return DeploymentSpec(
@@ -96,7 +92,7 @@ def make_spec(title="Habits: Streak Tracker", track="internal", aab_path=None, i
                                    full_description="A fast, private, offline habit tracker.")},
         images=images or {},
         track=TrackSpec(track=track, release=Release(**release)),
-        data_safety=DataSafety(safety_labels_csv=render_data_safety_csv(facts)),
+        data_safety=DataSafety(safety_labels_csv="data_type,collected\nApp interactions,TRUE\n"),
     )
 
 

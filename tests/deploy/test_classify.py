@@ -72,3 +72,23 @@ def test_retry_never_retries_data_errors():
     with pytest.raises(Exception):
         with_retry(bad, max_retries=5, backoff_cap_s=0)
     assert calls["n"] == 1
+
+
+def test_credential_file_failures_are_AUTH():
+    """CredentialError is raised before any token refresh, so nothing google-shaped
+    exists to classify; it must still land in AUTH, not NOVEL."""
+    from deploy.errors import CredentialError
+
+    assert classify(CredentialError("no such key file")).error_class == ErrorClass.AUTH
+
+
+def test_credentials_missing_file_raises_credential_error(tmp_path):
+    from deploy.errors import CredentialError
+    from deploy.executor.auth import load_credentials
+
+    with pytest.raises(CredentialError):
+        load_credentials(str(tmp_path / "absent.json"))
+    with pytest.raises(CredentialError):
+        load_credentials("")
+    with pytest.raises(CredentialError):       # a directory, not a file
+        load_credentials(str(tmp_path))

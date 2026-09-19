@@ -7,17 +7,19 @@ pipeline on the path.
       release notes — prose only, held to Play's limits + policy by a validator;
       every rejection is fed back and the model regenerates (repair loop).
   Deterministic: package, contact details, track, version codes, status,
-      rollout, images, Data Safety CSV — copied from the input file, never generated.
+      rollout, images — copied from the input file, never generated. The Data
+      Safety CSV is the operator's own Play Console export, passed through byte
+      for byte; unset when they supply none.
 """
 from __future__ import annotations
 
 import asyncio
-import csv
-import io
+from pathlib import Path
 
 from pydantic import ValidationError as PydanticError
 
-from .config import DeployConfig
+from .config import OUTPUT_DIR, DeployConfig
+from .errors import PipelineHalt
 from .listing_text import (
     Finding,
     check_banned_words,
@@ -27,14 +29,13 @@ from .listing_text import (
     fit_text_to_char_limit,
     run_agent,
 )
-from .llm import NvidiaClient
+from .llm import NvidiaClient, NvidiaError
 from .spec import (
     FULL_DESCRIPTION_MAX,
     RELEASE_NOTES_MAX,
     SHORT_DESCRIPTION_MAX,
     TITLE_MAX,
     AppDetails,
-    DataCollectionFact,
     DataSafety,
     DeploymentSpec,
     Listing,
@@ -42,7 +43,7 @@ from .spec import (
     Release,
     TrackSpec,
 )
-from .validate import title_rules, validate_spec
+from .validate import ValidationHalt, title_rules, validate_spec
 
 # Floors: ours, not Google's. An unspent character is search surface forfeited.
 TITLE_MIN = 20                                      # of 30
@@ -61,7 +62,7 @@ CORE DIRECTIVES
     *   `shortDescription`: {SHORT_DESCRIPTION_MIN}-{SHORT_DESCRIPTION_MAX} characters.
     *   `description`: {FULL_DESCRIPTION_MIN}-{FULL_DESCRIPTION_MAX} characters.
     *   `whatsNew`: at most {RELEASE_NOTES_MAX} characters, and only when a changelog is supplied.
-3.  **Play Metadata Policy:** The title contains no ranking, price or promotional term (best, top, #1, free, sale, discount) and no emoji. No emoji anywhere. No keyword lists or repeated keywords - Play treats them as spam.
+3.  **Play Metadata Policy:** The title contains no ranking, price or promotional term (best, top, #1, popular, new, free, sale, discount, cash back, 10% off, limited time, editor's choice, app of the year), no ALL CAPS unless it is the app's registered name, no repeated special characters (!!, **) and no emoji. No emoji anywhere. No keyword lists or repeated keywords, and no unattributed or anonymous user testimonials - Play treats them as spam.
 4.  **No Vague Language:** Banned words: seamless, effortless, elevate, unleash, unlock, empower, revolutionary, game-changer, cutting-edge, state-of-the-art, robust, powerful, intuitive. Name the actual behaviour instead of praising it.
 5.  **JSON Output Only:** Return ONLY a valid JSON object. No preamble, no markdown, no trailing text.
 
@@ -86,24 +87,14 @@ _FLOORS = {"title": TITLE_MIN, "shortDescription": SHORT_DESCRIPTION_MIN,
            "description": FULL_DESCRIPTION_MIN}
 _TRIMMABLE = ("shortDescription", "description", "whatsNew")  # prose; the title is a name, never cut
 
-# ponytail: lossless placeholder, NOT Google's schema. Google's CSV (Help Center
-# 10787469) is a fixed questionnaire keyed by Google question ids (columns:
-# Question ID, Response, Response value, Answer requirement, label); mapping
-# facts onto those ids needs the template exported from Play Console (App
-# content -> Data safety -> Export to CSV). Until then Google rejects this CSV
-# (400 -> DATA_REJECTED -> halt, nothing changed) instead of accepting a wrong
-# legal declaration.
-DATA_SAFETY_CSV_HEADER = "data_type,collected,shared,purpose,optional"
-
-
-class ManufactureError(RuntimeError):
-    pass
-
 
 def build_user(inp: PlayInput, locale: str) -> str:
     c = inp.concept
-    lines = [f"Locale: {locale} - write every field in this locale's language.",
-             f"App pitch: {c.pitch}"]
+    lines = [f"Locale: {locale} - write every field in this locale's language."]
+    if inp.app.name.strip():
+        lines.append(f"The app's registered name is '{inp.app.name.strip()}' - the title must "
+                     f"contain it; add the strongest search term a user would actually type.")
+    lines.append(f"App pitch: {c.pitch}")
     # Only fields the input carries: an empty "Features:" line tells the model the
     # app has none, and the model then invents feature bullets from the pitch.
     for label, value in (("Features", ", ".join(c.features)), ("Audience", c.audience),
@@ -138,11 +129,11 @@ def validate_listing(data, inp: PlayInput) -> tuple[dict, list[Finding]]:
         findings.append(Finding("listing.whatsNew", "invented",
                                 "no changelog was supplied - whatsNew must be an empty string"))
 
-    trimmed = set()
+    trimmed: dict[str, int] = {}          # field -> length the model wrote, before the cut
     for key in _TRIMMABLE:
         fitted = fit_text_to_char_limit(data[key], _FIELDS[key])
         if fitted != data[key]:
-            trimmed.add(key)
+            trimmed[key] = len(data[key])
         data[key] = fitted
 
     for key, cap in _FIELDS.items():
@@ -150,35 +141,46 @@ def validate_listing(data, inp: PlayInput) -> tuple[dict, list[Finding]]:
         findings += check_char_limit(field, data[key], cap)
         findings += check_curse_words(field, data[key])
         findings += check_banned_words(field, data[key])
-        if key in _FLOORS and key not in trimmed and data[key].strip():
-            findings += check_budget_use(field, data[key], _FLOORS[key], cap)
-    findings += [Finding("listing.title", e.code, e.message) for e in title_rules(data["title"])]
+        if key in _FLOORS and data[key].strip():
+            floor = _FLOORS[key]
+            if key not in trimmed:
+                findings += check_budget_use(field, data[key], floor, cap)
+            elif len(data[key]) < floor:
+                findings.append(Finding(
+                    field, "trimmed_below_floor",
+                    f"{trimmed[key]} chars was over the {cap} cap, and trimming it at a sentence "
+                    f"or word boundary left only {len(data[key])} - under the {floor} minimum. "
+                    f"Write it between {floor} and {cap} characters so nothing is cut"))
+    brand = inp.app.name.strip()
+    if brand and data["title"].strip() and brand.lower() not in data["title"].lower():
+        findings.append(Finding("listing.title", "name_missing",
+                                f"the title must contain the app's registered name {brand!r}"))
+    findings += [Finding("listing.title", e.code, e.message) for e in title_rules(data["title"], brand)]
     return data, findings
 
 
-async def _one_locale(client, cfg: DeployConfig, inp: PlayInput, locale: str):
-    return locale, await run_agent(
+async def content_node(client, cfg: DeployConfig, inp: PlayInput, locale: str) -> dict:
+    """One locale's listing: {"content": {...}} or {"findings": [...]}, never a default."""
+    value, feedback = await run_agent(
         client, f"play_content[{locale}]", PLAY_CONTENT, build_user(inp, locale),
         cfg.llm_temperature_content, cfg.llm_max_attempts, lambda d: validate_listing(d, inp))
-
-
-def render_data_safety_csv(facts: list[DataCollectionFact]) -> str:
-    """Pure function: facts -> CSV text, one row per fact, verbatim (PRD §9.5b)."""
-    buf = io.StringIO()
-    w = csv.writer(buf, lineterminator="\n")
-    w.writerow(DATA_SAFETY_CSV_HEADER.split(","))
-    for f in facts:
-        w.writerow([f.data_type, str(f.collected).upper(), str(f.shared).upper(),
-                    "|".join(f.purpose), str(f.optional).upper()])
-    return buf.getvalue()
+    if value is None:
+        return {"findings": [Finding(f"listing[{locale}]", "repair_exhausted", feedback or "")]}
+    return {"content": value}
 
 
 def assemble(inp: PlayInput, prose: dict[str, dict]) -> DeploymentSpec:
     """Deterministic: LLM prose per locale + input-file facts -> DeploymentSpec."""
     r = inp.release
     media = inp.media.by_type()
+    # Verbatim: Google's importer reads question ids this repo cannot produce, so
+    # the operator's export is sent exactly as written or not at all.
+    csv_path = inp.data_safety.csv_path
+    data_safety = (DataSafety(safety_labels_csv=Path(csv_path).read_text(encoding="utf-8-sig"))
+                   if csv_path else None)
     return DeploymentSpec(
         package_name=inp.app.package_name,
+        app_name=inp.app.name,
         aab_path=r.aab_path,
         details=AppDetails(contact_email=inp.contact.email, contact_website=inp.contact.website,
                            contact_phone=inp.contact.phone, default_language=inp.app.default_locale),
@@ -188,33 +190,49 @@ def assemble(inp: PlayInput, prose: dict[str, dict]) -> DeploymentSpec:
         track=TrackSpec(track=r.track, release=Release(
             version_codes=r.version_codes, status=r.status, user_fraction=r.user_fraction,
             release_notes={loc: p["whatsNew"] for loc, p in prose.items() if p["whatsNew"]})),
-        data_safety=DataSafety(safety_labels_csv=render_data_safety_csv(inp.data_safety.collected)),
+        data_safety=data_safety,
     )
 
 
 async def manufacture_async(cfg: DeployConfig, inp: PlayInput, client) -> DeploymentSpec:
-    results = await asyncio.gather(*(_one_locale(client, cfg, inp, loc) for loc in inp.all_locales))
-    failed = {loc: fb for loc, (value, fb) in results if value is None}
-    if failed:
-        raise ManufactureError("; ".join(f"[{loc}] repair loop exhausted: {fb}" for loc, fb in failed.items()))
+    """Fan out one content node per locale, then join: every finding from every
+    node ends in ONE PipelineHalt; otherwise assemble + the second gate."""
+    locales = inp.all_locales
     try:
-        spec = assemble(inp, {loc: value for loc, (value, _) in results})
+        outs = await asyncio.gather(*(content_node(client, cfg, inp, loc) for loc in locales))
+    except NvidiaError as e:
+        raise PipelineHalt("manufacture", [f"LLM call failed: {e}"]) from e
+    findings = [f for out in outs for f in out.get("findings", [])]
+    if findings:
+        raise PipelineHalt("manufacture", [f"{f.field}: {f.message}" for f in findings])
+    try:
+        spec = assemble(inp, {loc: out["content"] for loc, out in zip(locales, outs)})
     except PydanticError as e:
-        raise ManufactureError(f"manufactured spec failed the schema: {e}") from e
-    validate_spec(cfg, spec)  # second gate (PRD §9.4)
+        raise PipelineHalt("manufacture", [f"spec: {e}"]) from e
+    try:
+        validate_spec(cfg, spec)
+    except ValidationHalt as e:
+        raise PipelineHalt("manufacture", [f"{err.code}: {err.message}" for err in e.errors]) from e
     return spec
+
+
+def default_out(spec: DeploymentSpec):
+    """One stored result per app and version."""
+    return OUTPUT_DIR / f"{spec.package_name}-{spec.track.release.version_codes[0]}.json"
 
 
 def build_llm_client(cfg: DeployConfig) -> NvidiaClient:
     """Raised, not warned: a missing key would otherwise surface as a 401 minutes in."""
     if not cfg.nvidia_api_key:
-        raise ManufactureError("NVIDIA_API_KEY is empty - manufacture runs on NVIDIA. Set it in .env.")
+        raise PipelineHalt("manufacture", ["NVIDIA_API_KEY is empty - manufacture runs on NVIDIA. Set it in .env."])
     if not cfg.nvidia_model or cfg.nvidia_model == "Your_Model_Here":
-        raise ManufactureError(f"NVIDIA_MODEL is not set (got {cfg.nvidia_model!r}). Set it in .env.")
+        raise PipelineHalt("manufacture", [f"NVIDIA_MODEL is not set (got {cfg.nvidia_model!r}). Set it in .env."])
     return NvidiaClient(cfg.nvidia_api_key, cfg.nvidia_base_url, cfg.nvidia_model,
                         temperature=cfg.llm_temperature_content,
                         request_timeout=cfg.llm_request_timeout,
-                        max_tokens=cfg.llm_max_tokens, rpm=cfg.nvidia_rpm)
+                        max_tokens=cfg.llm_max_tokens, rpm=cfg.nvidia_rpm,
+                        retry_backoff_seconds=cfg.llm_retry_backoff_seconds,
+                        retry_backoff_cap_seconds=cfg.llm_retry_backoff_cap_seconds)
 
 
 def manufacture(cfg: DeployConfig, inp: PlayInput, client=None) -> DeploymentSpec:

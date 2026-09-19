@@ -123,12 +123,13 @@ class DeploymentSpec(BaseModel):
     model_config = ConfigDict(frozen=True)
 
     package_name: str = Field(min_length=1)
+    app_name: str = ""   # passthrough from PlayInput.app.name; never pushed, used by title_rules
     aab_path: str | None = None
     details: AppDetails
     listings: dict[str, Listing] = Field(min_length=1)       # locale -> Listing
     images: dict[str, dict[ImageType, list[str]]] = Field(default_factory=dict)  # locale -> type -> paths
     track: TrackSpec
-    data_safety: DataSafety
+    data_safety: DataSafety | None = None   # None until the Console CSV template is mapped
 
     @field_validator("listings")
     @classmethod
@@ -157,6 +158,7 @@ class _In(BaseModel):
 
 class InputApp(_In):
     package_name: str = Field(pattern=r"^[a-zA-Z][a-zA-Z0-9_]*(\.[a-zA-Z][a-zA-Z0-9_]*)+$")
+    name: str = Field(default="", max_length=30)   # the name the app shell was created with
     default_locale: str = "en-US"
     locales: list[str] = Field(default_factory=list)  # extra listing languages; default locale always included
     # Console-only: the API has no field for app category (verified against
@@ -194,6 +196,15 @@ class InputRelease(_In):
 
 
 class InputDataSafety(_In):
+    # Google's Data Safety form is a fixed questionnaire keyed by question ids that
+    # exist only in the CSV exported from Play Console (App content -> Data safety
+    # -> Export to CSV). Nothing in this repo or the API defines those ids, so the
+    # CSV is never generated here: the operator exports it, fills it in, and points
+    # at it. It is validated for shape and then sent byte for byte.
+    csv_path: str | None = None
+    # The app's data facts in plain terms. Human-owned ground truth, kept so the
+    # person filling Google's questionnaire has the answers in one place. Never
+    # pushed and never LLM-written.
     collected: list[DataCollectionFact] = Field(default_factory=list)
 
 

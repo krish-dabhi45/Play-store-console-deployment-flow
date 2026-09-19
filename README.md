@@ -182,9 +182,11 @@ its JSON key to `secrets/` (`chmod 600`). Play Console → Users and permissions
 invite the SA email with the app permissions your target track needs.
 
 ```bash
-python -m deploy manufacture --input examples/relay-habit-tracker.play.json   # -> spec.json
-python -m deploy plan   --spec spec.json          # read-only diff
-python -m deploy deploy --spec spec.json [--yes]  # validate (dry run) -> commit
+python -m deploy manufacture --input examples/relay-habit-tracker.play.json   # -> output/bz.relay.app-1.json
+python -m deploy content --input examples/relay-habit-tracker.play.json       # content agent alone, one locale
+python -m deploy plan   --spec output/bz.relay.app-1.json          # read-only diff, no store call
+python -m deploy preflight --spec output/bz.relay.app-1.json       # REAL edit + Google's dry run, then deleted
+python -m deploy deploy --spec output/bz.relay.app-1.json [--yes]  # validate (dry run) -> commit
 python -m deploy status --run-id <id>
 python -m deploy harden --run-id <id>             # root-fix proposal + regression test
 ```
@@ -210,9 +212,25 @@ on 2026-09-18: `nvidia/nemotron-3-super-120b-a12b`,
 `deepseek-ai/deepseek-v4-flash-0731` all answer (401 with an invalid key), while
 `meta/llama-3.3-70b-instruct` is retired.
 
-Any NVIDIA failure (bad key, retired model, rate limit outlasting the retries,
-truncated answer) stops `manufacture` with `error: LLM: …` and exit 2; nothing is
-written.
+The input file is checked before any LLM call ([`deploy/input_validator.py`](deploy/input_validator.py)):
+a schema error, a missing `aab_path`, an invalid rollout, or an image of the wrong
+size or colour format prints one `INPUT BLOCKED <field>: <message>` line each and
+exits 2, having spent nothing. Any NVIDIA failure (bad key, retired model, rate
+limit outlasting the retries, truncated answer) or an exhausted repair loop prints
+`MANUFACTURE HALT: <reason>` lines and exits 2; nothing is written.
+
+The manufactured spec is stored at `output/<package>-<first version code>.json`
+(repo-anchored, not the working directory) unless `--out` names a path.
+
+Every command reports bad operator input the same way — one line per problem,
+exit 2, never a traceback:
+
+| Prefix | Means | Raised by |
+|---|---|---|
+| `CONFIG BLOCKED <VAR>` | a bad value in `.env`, named by the variable you edit | every command |
+| `INPUT BLOCKED <field>` | the input file: schema, bundle, rollout, image | `manufacture`, `content` |
+| `SPEC BLOCKED <field>` | `--spec` is missing, not JSON, or off-schema | `plan`, `preflight`, `deploy` |
+| `MANUFACTURE HALT: …` | the LLM failed or the repair loop ran out | `manufacture`, `content` |
 
 Self-contained: `pip install -r requirements.txt` is all it needs; no other repo is
 imported. The NVIDIA NIM client lives in [`deploy/llm.py`](deploy/llm.py) and the
@@ -220,16 +238,43 @@ generate→validate→repair loop plus the listing checks in
 [`deploy/listing_text.py`](deploy/listing_text.py). Manufacture calls the LLM only
 for per-locale prose — title, short description, full description, release notes —
 held to Play's length limits and title policy and re-prompted on any violation;
-package, contact details, track, version codes, rollout, images and the Data Safety
-CSV are copied verbatim from the input file. Set `NVIDIA_API_KEY` and `NVIDIA_MODEL`
+package, contact details, track, version codes, rollout and images are copied
+verbatim from the input file.
+
+**Data Safety.** Google's form is a fixed questionnaire keyed by question ids that
+exist only in the CSV you export from Play Console (App content → Data safety →
+Export to CSV). Nothing in this repo or the API defines those ids, so the CSV is
+never generated here and never written by the LLM. Export it, fill it in, and
+point `data_safety.csv_path` at it: the front gate checks it parses and carries
+Google's machine-readable columns, and it is then sent byte for byte. Leave
+`csv_path` unset and `data_safety` is `null` — the op is simply not emitted, and
+you complete the form in the Console instead.
+
+**Verifying Google accepts a spec.** Everything in the test suite runs against the
+pinned discovery document and a fake service: that proves the calls exist with
+valid field names, not that Google accepts them for your app. `preflight` is the
+command that proves it — it opens a real edit, applies every op, runs
+`edits.validate` (Google's own dry run) and deletes the edit in a `finally`. It
+never commits and never posts Data Safety. It needs a service-account key.
+
+**One deploy at a time.** A run is held under an advisory lock on the app
+(`<db>.<package>.lock`); a second concurrent `deploy` or `preflight` of the same
+package exits 3 rather than opening a competing edit.
+
+**Image identity.** Google documents `Image.sha256` only as "a sha256 hash of the
+image" and Play re-encodes some uploads, so the stored hash need not equal the
+file's. The mapping is learned from each upload response and kept per package, so
+an app whose images Play rewrites uploads once rather than on every deploy. Set `NVIDIA_API_KEY` and `NVIDIA_MODEL`
 in `.env` for the LLM calls.
 
 Input file ([`examples/relay-habit-tracker.play.json`](examples/relay-habit-tracker.play.json))
-— the single source of what to deploy: `app` (package_name, default_locale, locales,
-category), `concept` (pitch, features, audience, changelog), `contact` (email,
+— the single source of what to deploy: `app` (package_name, name — the name the
+shell was created with, default_locale, locales, category), `concept` (pitch, features, audience, changelog), `contact` (email,
 website, phone), `urls` (privacy_policy_url), `release` (track, aab_path,
-version_codes, status, user_fraction), `data_safety.collected[]` (the ground-truth
-data facts), `media` (screenshots, icon, feature graphic).
+version_codes, status, user_fraction), `data_safety` (`csv_path` — your Play
+Console export, sent verbatim; `collected[]` — the same facts in plain terms, kept
+for whoever fills the questionnaire, never pushed), `media` (screenshots, icon,
+feature graphic).
 
 **Console-only — the API has no field for these** (checked against the discovery doc):
 app category, privacy policy URL, content rating (IARC), target audience, ads

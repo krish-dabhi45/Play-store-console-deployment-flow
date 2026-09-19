@@ -33,6 +33,17 @@ class NvidiaError(RuntimeError):
     pass
 
 
+class TokenBudgetExceeded(NvidiaError):
+    """finish_reason=length: the model spent its whole max_tokens budget (a
+    reasoning model burns it on dropped reasoning_content first) before the answer
+    was complete. Carries how many answer characters did survive, so generate()
+    can raise the cap and retry instead of aborting a minutes-long call."""
+
+    def __init__(self, chars: int, message: str):
+        super().__init__(message)
+        self.chars = chars
+
+
 class _RateLimiter:
     """Spaces requests at least `min_interval` seconds apart across all callers of
     one client (manufacture fans out over locales concurrently). The first request
@@ -67,6 +78,7 @@ class NvidiaClient:
                  request_timeout: float = 180.0, max_retries: int = 4, max_tokens: int | None = None,
                  rpm: float = 40, retry_backoff_seconds: float = 2.0,
                  retry_backoff_cap_seconds: float = 30.0,
+                 max_token_ceiling: int = 131072, max_token_escalations: int = 2,
                  transport: httpx.BaseTransport | None = None, sleep=asyncio.sleep,
                  clock=None):
         self._api_key = api_key
@@ -74,6 +86,8 @@ class NvidiaClient:
         self._temperature = temperature
         self._max_retries = max_retries
         self._max_tokens = max_tokens
+        self._max_token_ceiling = max_token_ceiling
+        self._max_token_escalations = max_token_escalations
         self._retry_backoff = retry_backoff_seconds
         self._retry_backoff_cap = retry_backoff_cap_seconds
         self._sleep = sleep
@@ -102,9 +116,33 @@ class NvidiaClient:
             "temperature": self._temperature if temperature is None else temperature,
             "stream": True,
         }
-        if self._max_tokens is not None:
-            body["max_tokens"] = self._max_tokens
+        # A reasoning model spends output tokens on reasoning_content (which we drop)
+        # before the answer, so too small a cap truncates with few or zero answer
+        # chars. When a cap is set we self-heal: raise it and retry, up to a ceiling,
+        # rather than aborting a minutes-long call and making a human re-run it. When
+        # no cap is set there is no number to raise, so the truncation stands.
+        max_tokens = self._max_tokens
+        escalations = 0
+        while True:
+            if max_tokens is not None:
+                body["max_tokens"] = max_tokens
+            try:
+                return await self._run_attempts(body)
+            except TokenBudgetExceeded as e:
+                if (max_tokens is None or escalations >= self._max_token_escalations
+                        or max_tokens >= self._max_token_ceiling):
+                    raise
+                raised = min(max_tokens * 2, self._max_token_ceiling)
+                log.warning("nvidia truncated after %d answer chars at max_tokens=%d; "
+                            "raising to %d and retrying (%d/%d)", e.chars, max_tokens, raised,
+                            escalations + 1, self._max_token_escalations)
+                max_tokens = raised
+                escalations += 1
 
+    async def _run_attempts(self, body: dict) -> str:
+        """One completion, with the network-level retries (429 / 5xx / transport).
+        Returns the assembled content, or raises — a TokenBudgetExceeded from the
+        stream propagates out unretried, so generate() can raise the cap instead."""
         last_exc: Exception | None = None
         backoff = self._retry_backoff
         for attempt in range(1, self._max_retries + 1):
@@ -184,7 +222,8 @@ class NvidiaClient:
                 chunks.append(piece)
         text = "".join(chunks).strip()
         if finish_reason == "length":
-            raise NvidiaError(
+            raise TokenBudgetExceeded(
+                len(text),
                 f"the model stopped at its output-token limit (finish_reason=length) after "
                 f"{len(text)} characters, so the answer is truncated. Raise LLM_MAX_TOKENS "
                 f"(a full listing needs room for a 4000-character description).")

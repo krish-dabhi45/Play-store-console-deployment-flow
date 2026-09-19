@@ -98,3 +98,97 @@ def test_plan_cli_reports_a_credential_auth_failure_instead_of_a_traceback(
     err = capsys.readouterr().err
     assert code == 3
     assert err.startswith("error: AUTH:")
+
+
+def test_a_missing_key_file_is_AUTH_exit_3_in_both_commands(cfg, tmp_path, monkeypatch, capsys):
+    """The first-time state: PLAY_SERVICE_ACCOUNT_JSON points at a key nobody has
+    placed yet. That is auth SETUP, not a code bug and not "unexpected" — both
+    commands must name the file and exit 3, never traceback and never exit 1."""
+    import deploy.cli as cli
+
+    spec_path = tmp_path / "spec.json"
+    spec_path.write_text(make_spec(aab_path=_aab(tmp_path)).model_dump_json())
+    absent = tmp_path / "secrets" / "play-service-account.json"
+    monkeypatch.setattr(cli, "load_config",
+                        lambda env: cfg.model_copy(update={"service_account_json": str(absent)}))
+
+    for cmd in ("plan", "deploy"):
+        assert cli.main([cmd, "--spec", str(spec_path), *(["--yes"] if cmd == "deploy" else [])]) == 3
+        err = capsys.readouterr().err
+        assert "error: AUTH:" in err
+        assert str(absent) in err
+        assert "PLAY_SERVICE_ACCOUNT_JSON" in err
+
+
+def test_a_malformed_key_file_is_AUTH_not_a_traceback(cfg, tmp_path, monkeypatch, capsys):
+    """A key file that exists but is not service-account JSON fails the same way:
+    from_service_account_file raises ValueError, which is neither HttpError nor
+    GoogleAuthError, so without CredentialError it would classify NOVEL."""
+    import deploy.cli as cli
+
+    spec_path = tmp_path / "spec.json"
+    spec_path.write_text(make_spec(aab_path=_aab(tmp_path)).model_dump_json())
+    key = tmp_path / "play-service-account.json"
+    key.write_text("{ not json")
+    monkeypatch.setattr(cli, "load_config",
+                        lambda env: cfg.model_copy(update={"service_account_json": str(key)}))
+
+    assert cli.main(["plan", "--spec", str(spec_path)]) == 3
+    assert capsys.readouterr().err.startswith("error: AUTH:")
+
+
+def test_an_unset_key_path_is_AUTH_exit_3(cfg, tmp_path, monkeypatch, capsys):
+    """PLAY_SERVICE_ACCOUNT_JSON absent from .env entirely: config allows it
+    (manufacture does not need it), so plan/deploy is where it must be caught."""
+    import deploy.cli as cli
+
+    spec_path = tmp_path / "spec.json"
+    spec_path.write_text(make_spec(aab_path=_aab(tmp_path)).model_dump_json())
+    monkeypatch.setattr(cli, "load_config",
+                        lambda env: cfg.model_copy(update={"service_account_json": ""}))
+
+    assert cli.main(["plan", "--spec", str(spec_path)]) == 3
+    assert "PLAY_SERVICE_ACCOUNT_JSON is not set" in capsys.readouterr().err
+
+
+# ------------------------------------------------------------------ the --spec gate
+
+def _cli(monkeypatch, cfg):
+    import deploy.cli as cli
+    monkeypatch.setattr(cli, "load_config", lambda env: cfg)
+    return cli
+
+
+def test_a_missing_spec_file_is_reported_not_a_traceback(cfg, tmp_path, monkeypatch, capsys):
+    cli = _cli(monkeypatch, cfg)
+    for cmd in ("plan", "deploy"):
+        assert cli.main([cmd, "--spec", str(tmp_path / "nope.json")]) == 2
+        assert "SPEC BLOCKED spec: " in capsys.readouterr().err
+
+
+def test_malformed_spec_json_is_reported_not_a_traceback(cfg, tmp_path, monkeypatch, capsys):
+    bad = tmp_path / "bad.json"
+    bad.write_text("{ not json")
+    cli = _cli(monkeypatch, cfg)
+    assert cli.main(["plan", "--spec", str(bad)]) == 2
+    assert "Invalid JSON" in capsys.readouterr().err
+
+
+def test_a_schema_invalid_spec_names_every_missing_field(cfg, tmp_path, monkeypatch, capsys):
+    bad = tmp_path / "bad.json"
+    bad.write_text('{"package_name": "com.acme.habits"}')
+    cli = _cli(monkeypatch, cfg)
+    assert cli.main(["plan", "--spec", str(bad)]) == 2
+    err = capsys.readouterr().err
+    for field in ("details", "listings", "track"):
+        assert f"SPEC BLOCKED {field}: Field required" in err
+
+
+def test_a_spec_with_data_safety_null_plans_no_data_safety_op(cfg, tmp_path):
+    """What manufacture now produces must be deployable: data_safety null means
+    the op is simply not emitted, not a crash and not an empty CSV posted."""
+    spec = make_spec(aab_path=_aab(tmp_path)).model_copy(update={"data_safety": None})
+    plan = make_plan(cfg, spec, _observed())
+    assert not plan.has("set_data_safety")
+    assert [op.key for op in plan.ops] == [
+        "upload_bundle", "set_details", "set_listing:en-US", "set_track:internal", "committed"]

@@ -12,10 +12,22 @@ from .client import details_to_body
 from .state import ObservedState
 
 EDIT_OP_KINDS = frozenset({"upload_bundle", "set_details", "set_listing", "set_images", "set_track"})
+# Phases whose work happens OUTSIDE the edit, so abandoning an edit does not undo
+# them. Everything else is staged inside the edit and dies with it.
+NON_EDIT_PHASES = frozenset({"data_safety"})
 
 
 def _sha256(path: str) -> str:
     return hashlib.sha256(Path(path).read_bytes()).hexdigest()
+
+
+def images_differ(paths: list[str], observed_shas: list[str], known: dict[str, str]) -> bool:
+    """`known` maps a local file's sha256 to the sha256 Google reported when we
+    uploaded it. Unknown files fall back to their own hash, which is the right
+    guess for an image Play stores verbatim and is corrected the first time we
+    upload one it re-encodes — so a re-encoding app stops re-uploading every
+    deploy after its first."""
+    return [known.get(sha, sha) for sha in (_sha256(p) for p in paths)] != observed_shas
 
 
 @dataclass
@@ -52,7 +64,9 @@ def release_differs(observed: Release | None, desired: Release) -> bool:
     )
 
 
-def make_plan(cfg: DeployConfig, spec: DeploymentSpec, observed: ObservedState) -> Plan:
+def make_plan(cfg: DeployConfig, spec: DeploymentSpec, observed: ObservedState,
+              known_image_shas: dict[str, str] | None = None) -> Plan:
+    known = known_image_shas or {}
     ops: list[Op] = []
 
     # No read endpoint for Data Safety -> always write-if-provided; runstate
@@ -78,7 +92,7 @@ def make_plan(cfg: DeployConfig, spec: DeploymentSpec, observed: ObservedState) 
 
     for locale, by_type in spec.images.items():
         for image_type, paths in by_type.items():
-            if [_sha256(p) for p in paths] != observed.images.get((locale, image_type), []):
+            if images_differ(paths, observed.images.get((locale, image_type), []), known):
                 ops.append(Op("set_images", f"set_images:{locale}:{image_type}",
                               {"locale": locale, "image_type": image_type, "paths": paths}))
 

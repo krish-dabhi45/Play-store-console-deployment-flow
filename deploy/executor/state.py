@@ -1,7 +1,8 @@
 """Read current remote state, inside one edit (PRD §10A).
 
 Data Safety has no read endpoint (discovery lists only the POST), so it is not
-diffed; make_plan always emits set_data_safety.
+diffed; make_plan emits set_data_safety whenever the spec carries one, and
+manufacture leaves it None until the Play Console CSV template is mapped.
 """
 from __future__ import annotations
 

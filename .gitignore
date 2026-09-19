@@ -7,5 +7,7 @@ __pycache__/
 
 # deploy/ run state + generated specs
 *.db
+*.lock
 spec.json
+output/
 prd.md

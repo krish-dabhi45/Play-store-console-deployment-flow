@@ -120,8 +120,7 @@ def main() -> None:
     assert spec["package_name"] == raw["app"]["package_name"]
     assert spec["details"]["contact_email"] == raw["contact"]["email"]
     assert spec["track"]["track"] == raw["release"]["track"]
-    assert spec["data_safety"]["safety_labels_csv"].splitlines()[0] == (
-        "data_type,collected,shared,purpose,optional")
+    assert spec["data_safety"] is None
 
     print(f"VERIFIED: real CLI over 127.0.0.1:{port} — 2 requests (1 repair round trip), "
           f"streamed answer reassembled, reasoning dropped, spec written to {out.name} "

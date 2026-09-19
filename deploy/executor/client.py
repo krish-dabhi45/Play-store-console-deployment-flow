@@ -119,16 +119,22 @@ def list_images(svc, package_name: str, edit_id: str, language: str, image_type:
 
 
 def replace_images(svc, package_name: str, edit_id: str, language: str, image_type: str,
-                   paths: list[str]) -> None:
-    """deleteall + upload in order: the only way to set an exact, ordered set."""
+                   paths: list[str]) -> list[dict]:
+    """deleteall + upload in order: the only way to set an exact, ordered set.
+
+    Returns the stored Image resource per path, in the same order — its `sha256`
+    is how Google hashed what it kept, which is what a later diff must compare."""
     from googleapiclient.http import MediaFileUpload
     svc.edits().images().deleteall(packageName=package_name, editId=edit_id,
                                    language=language, imageType=image_type).execute()
+    stored = []
     for p in paths:
         mime = "image/png" if p.lower().endswith(".png") else "image/jpeg"
-        svc.edits().images().upload(packageName=package_name, editId=edit_id, language=language,
-                                    imageType=image_type,
-                                    media_body=MediaFileUpload(p, mimetype=mime)).execute()
+        resp = svc.edits().images().upload(
+            packageName=package_name, editId=edit_id, language=language,
+            imageType=image_type, media_body=MediaFileUpload(p, mimetype=mime)).execute()
+        stored.append((resp or {}).get("image") or {})
+    return stored
 
 
 def validate_edit(svc, package_name: str, edit_id: str) -> dict:
