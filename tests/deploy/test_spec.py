@@ -6,9 +6,8 @@ from deploy.executor.client import details_to_body, listing_to_body, release_to_
 from deploy.spec import AppDetails, DataSafety, Listing, Release
 from deploy.validate import ValidationHalt, validate_spec
 
-from .conftest import DETAILS, make_spec
+from .conftest import DETAILS, make_spec, real_screenshot
 
-PNG = b"\x89PNG\r\n\x1a\n" + b"\0" * 16
 
 
 def _codes(cfg, spec):
@@ -74,10 +73,9 @@ def test_default_language_needs_a_listing(cfg, spec):
     assert "listings.default_locale_missing" in _codes(cfg, bad)
 
 
-def test_config_pins_catch_wrong_app_or_track(cfg, spec):
+def test_the_track_pin_catches_a_spec_aimed_elsewhere(cfg, spec):
     validate_spec(cfg, spec)  # unpinned: anything goes
-    pinned = cfg.model_copy(update={"package_name": "com.other.app", "target_track": "beta"})
-    assert _codes(pinned, spec) == {"spec.package_mismatch", "spec.track_mismatch"}
+    assert _codes(cfg.model_copy(update={"target_track": "beta"}), spec) == {"spec.track_mismatch"}
 
 
 def test_release_notes_locale_needs_listing(cfg):
@@ -100,7 +98,7 @@ def test_title_emoji_rejected(cfg):
 
 def test_local_files_must_exist_and_be_images(cfg, tmp_path):
     good, txt = tmp_path / "s.png", tmp_path / "s.txt"
-    good.write_bytes(PNG)
+    real_screenshot(good)
     txt.write_text("hi")
     validate_spec(cfg, make_spec(images={"en-US": {"phoneScreenshots": [str(good)]}}))
     codes = _codes(cfg, make_spec(aab_path=str(tmp_path / "nope.aab"),

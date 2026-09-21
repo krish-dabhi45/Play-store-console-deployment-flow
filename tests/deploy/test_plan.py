@@ -4,7 +4,7 @@ from deploy.executor.client import details_to_body
 from deploy.executor.plan import make_plan
 from deploy.executor.state import ObservedState
 
-from .conftest import make_spec
+from .conftest import make_spec, real_aab
 
 
 def _observed(spec=None, bundles=(), images=None):
@@ -19,9 +19,7 @@ def _observed(spec=None, bundles=(), images=None):
 
 
 def _aab(tmp_path):
-    p = tmp_path / "app.aab"
-    p.write_bytes(b"aab")
-    return str(p)
+    return real_aab(tmp_path / "app.aab")
 
 
 def test_fresh_app_plans_every_op_in_fixed_order(cfg, tmp_path):

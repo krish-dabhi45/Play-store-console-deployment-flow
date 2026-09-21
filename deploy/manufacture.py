@@ -18,7 +18,9 @@ from pathlib import Path
 
 from pydantic import ValidationError as PydanticError
 
+from .aggregator import aggregate
 from .config import OUTPUT_DIR, DeployConfig
+from .data_safety import DataSafetyError
 from .errors import PipelineHalt
 from .listing_text import (
     Finding,
@@ -169,34 +171,11 @@ async def content_node(client, cfg: DeployConfig, inp: PlayInput, locale: str) -
     return {"content": value}
 
 
-def assemble(inp: PlayInput, prose: dict[str, dict]) -> DeploymentSpec:
-    """Deterministic: LLM prose per locale + input-file facts -> DeploymentSpec."""
-    r = inp.release
-    media = inp.media.by_type()
-    # Verbatim: Google's importer reads question ids this repo cannot produce, so
-    # the operator's export is sent exactly as written or not at all.
-    csv_path = inp.data_safety.csv_path
-    data_safety = (DataSafety(safety_labels_csv=Path(csv_path).read_text(encoding="utf-8-sig"))
-                   if csv_path else None)
-    return DeploymentSpec(
-        package_name=inp.app.package_name,
-        app_name=inp.app.name,
-        aab_path=r.aab_path,
-        details=AppDetails(contact_email=inp.contact.email, contact_website=inp.contact.website,
-                           contact_phone=inp.contact.phone, default_language=inp.app.default_locale),
-        listings={loc: Listing(locale=loc, title=p["title"], short_description=p["shortDescription"],
-                               full_description=p["description"]) for loc, p in prose.items()},
-        images={inp.app.default_locale: media} if media else {},
-        track=TrackSpec(track=r.track, release=Release(
-            version_codes=r.version_codes, status=r.status, user_fraction=r.user_fraction,
-            release_notes={loc: p["whatsNew"] for loc, p in prose.items() if p["whatsNew"]})),
-        data_safety=data_safety,
-    )
-
-
-async def manufacture_async(cfg: DeployConfig, inp: PlayInput, client) -> DeploymentSpec:
-    """Fan out one content node per locale, then join: every finding from every
-    node ends in ONE PipelineHalt; otherwise assemble + the second gate."""
+async def manufacture_prose(cfg: DeployConfig, inp: PlayInput, client) -> dict[str, dict]:
+    """The LLM stage — listing prose ONLY. One content node per locale, joined:
+    every finding from every node ends in ONE PipelineHalt; otherwise it returns
+    `{locale: {title, shortDescription, description, whatsNew}}`. It adds none of the
+    deploy facts — that is the aggregator's job (deploy/aggregator.py)."""
     locales = inp.all_locales
     try:
         outs = await asyncio.gather(*(content_node(client, cfg, inp, loc) for loc in locales))
@@ -205,15 +184,30 @@ async def manufacture_async(cfg: DeployConfig, inp: PlayInput, client) -> Deploy
     findings = [f for out in outs for f in out.get("findings", [])]
     if findings:
         raise PipelineHalt("manufacture", [f"{f.field}: {f.message}" for f in findings])
+    return {loc: out["content"] for loc, out in zip(locales, outs)}
+
+
+def build_spec(cfg: DeployConfig, inp: PlayInput, prose: dict[str, dict]) -> DeploymentSpec:
+    """Hand the prose to the aggregator (deploy/aggregator.py), then the second
+    gate (validate_spec). Any aggregation or validation failure becomes ONE
+    PipelineHalt, so nothing partial is ever written or deployed."""
     try:
-        spec = assemble(inp, {loc: out["content"] for loc, out in zip(locales, outs)})
+        spec = aggregate(inp, prose)
     except PydanticError as e:
         raise PipelineHalt("manufacture", [f"spec: {e}"]) from e
+    except DataSafetyError as e:
+        raise PipelineHalt("manufacture", [f"data_safety: {reason}" for reason in e.reasons]) from e
     try:
         validate_spec(cfg, spec)
     except ValidationHalt as e:
         raise PipelineHalt("manufacture", [f"{err.code}: {err.message}" for err in e.errors]) from e
     return spec
+
+
+async def manufacture_async(cfg: DeployConfig, inp: PlayInput, client) -> DeploymentSpec:
+    """LLM prose -> the aggregator -> a validated DeploymentSpec."""
+    prose = await manufacture_prose(cfg, inp, client)
+    return build_spec(cfg, inp, prose)
 
 
 def default_out(spec: DeploymentSpec):

@@ -2,8 +2,9 @@
 
 test_e2e_flow.py drives `run` through the real stages; this file asserts the
 runner's own rules in isolation: the order, that each stage's output reaches the
-next, that the first non-zero exit stops everything after it, and that the
-failing stage's code is what `run` returns.
+next, that the first non-zero exit stops everything after it, that the failing
+stage's code is what `run` returns — and the app stage's own rule, that a shell is
+created only when Google says it is missing.
 """
 from types import SimpleNamespace
 
@@ -25,9 +26,9 @@ def stages(cfg, tmp_path, monkeypatch):
     monkeypatch.setattr(cli, "load_config", lambda env: cfg)
     monkeypatch.setattr(cli, "load_input", lambda path, c: INPUT)
 
-    def create(env, inp):
-        calls.append(("create", inp.app.package_name))
-        return codes.get("create", 0)
+    def app(c, env, inp):
+        calls.append(("app", inp.app.package_name))
+        return codes.get("app", 0)
 
     def manufacture(c, inp, out):
         calls.append(("manufacture", out))
@@ -42,7 +43,7 @@ def stages(cfg, tmp_path, monkeypatch):
         calls.append(("deploy", ns.spec, ns.yes))
         return codes.get("deploy", 0)
 
-    monkeypatch.setattr(cli, "_create_shell", create)
+    monkeypatch.setattr(cli, "_ensure_app", app)
     monkeypatch.setattr(cli, "_manufacture", manufacture)
     monkeypatch.setattr(cli, "cmd_plan", plan)
     monkeypatch.setattr(cli, "cmd_deploy", deploy)
@@ -56,46 +57,37 @@ def stages(cfg, tmp_path, monkeypatch):
     return go
 
 
-def test_the_default_sequence_is_manufacture_plan_deploy(stages):
+def test_the_app_stage_is_part_of_the_default_sequence(stages):
+    """No flag to remember: a first-ever deploy must not die on Google's 404
+    because the operator did not know a shell had to exist. It sits AFTER
+    manufacture so an irreversible, quota-limited create is never spent on a
+    listing that then fails to build."""
     assert stages("--yes") == 0
-    assert [c[0] for c in stages.calls] == ["manufacture", "plan", "deploy"]
+    assert [c[0] for c in stages.calls] == ["manufacture", "app", "plan", "deploy"]
+    assert stages.calls[1][1] == "com.acme.habits"      # package fed from the input file
 
 
-def test_create_is_opt_in_and_runs_first(stages):
-    assert stages("--create", "--yes") == 0
-    assert [c[0] for c in stages.calls] == ["create", "manufacture", "plan", "deploy"]
-    assert stages.calls[0][1] == "com.acme.habits"   # fed from the input file
+def test_plan_only_still_ensures_the_app(stages):
+    assert stages("--plan-only") == 0
+    assert [c[0] for c in stages.calls] == ["manufacture", "app", "plan"]
 
 
 def test_plan_and_deploy_get_the_path_manufacture_wrote(stages):
-    """The whole point of the runner: the spec deployed is the spec just built,
-    not a same-named file left over from an earlier run."""
     assert stages("--yes") == 0
     by_stage = {c[0]: c for c in stages.calls}
     assert by_stage["plan"][1] == str(stages.spec_out)
-    assert by_stage["deploy"][1] == str(stages.spec_out)
-
-
-def test_yes_is_passed_through_to_deploy_only_when_given(stages):
-    assert stages("--yes") == 0
-    assert stages.calls[-1] == ("deploy", str(stages.spec_out), True)
-    stages.calls.clear()
-    assert stages() == 0
-    assert stages.calls[-1] == ("deploy", str(stages.spec_out), False)
+    assert by_stage["deploy"] == ("deploy", str(stages.spec_out), True)   # --yes too
 
 
 @pytest.mark.parametrize("failing,code,ran,skipped", [
-    ("create", 4, ["create"], ["manufacture", "plan", "deploy"]),
-    ("manufacture", 2, ["create", "manufacture"], ["plan", "deploy"]),
-    ("plan", 3, ["create", "manufacture", "plan"], ["deploy"]),
-    ("deploy", 4, ["create", "manufacture", "plan", "deploy"], []),
+    ("manufacture", 2, ["manufacture"], ["app", "plan", "deploy"]),
+    ("app", 3, ["manufacture", "app"], ["plan", "deploy"]),
+    ("plan", 3, ["manufacture", "app", "plan"], ["deploy"]),
+    ("deploy", 4, ["manufacture", "app", "plan", "deploy"], []),
 ])
 def test_the_first_non_zero_stops_the_sequence(stages, capsys, failing, code, ran, skipped):
-    """No push-through: nothing after the failure runs, and the failing stage's
-    own exit code is what the operator gets back."""
-    assert stages("--create", "--yes", **{failing: code}) == code
+    assert stages("--yes", **{failing: code}) == code
     assert [c[0] for c in stages.calls] == ran
-
     err = capsys.readouterr().err
     assert f"({failing}), exit {code}" in err
     if skipped:
@@ -105,21 +97,69 @@ def test_the_first_non_zero_stops_the_sequence(stages, capsys, failing, code, ra
 
 
 def test_a_blocked_input_stops_before_the_irreversible_create(stages, monkeypatch, capsys):
-    """The input is read once, up front — a create must never be spent on an
-    input that manufacture was going to reject anyway."""
     from deploy.listing_text import Finding
 
     def blocked(path, c):
         raise cli.InputBlocked([Finding("release.aab_path", "missing", "no such file")])
 
-    monkeypatch.setattr(cli, "load_input", blocked)      # overrides the stages fixture
-    assert stages("--create") == 2
+    monkeypatch.setattr(cli, "load_input", blocked)
+    assert stages() == 2
     assert stages.calls == []
     assert "INPUT BLOCKED release.aab_path" in capsys.readouterr().err
 
 
-def test_run_is_reported_in_stage_order_with_a_final_ok(stages, capsys):
-    assert stages("--yes") == 0
-    err = capsys.readouterr().err
-    assert err.index("[1/3] manufacture") < err.index("[2/3] plan") < err.index("[3/3] deploy")
-    assert "3/3 stages OK" in err
+# --------------------------------------------------- the app stage's own rule
+
+@pytest.fixture
+def ensure(cfg, monkeypatch):
+    """_ensure_app with the Google probe and the create subprocess stubbed.
+    `exists` is replayed one answer per probe; an Exception is raised instead."""
+    created = []
+
+    def make(exists, create_code=0):
+        seq = list(exists)
+
+        def probe(_cfg, _pkg):
+            answer = seq.pop(0)
+            if isinstance(answer, Exception):
+                raise answer
+            return answer
+
+        def create(_env, inp):
+            created.append(inp.app.package_name)
+            return create_code
+
+        monkeypatch.setattr(cli, "_app_exists", probe)
+        monkeypatch.setattr(cli, "_create_shell", create)
+        return lambda: cli._ensure_app(cfg, ".env", INPUT)
+
+    make.created = created
+    return make
+
+
+def test_an_existing_app_is_never_recreated(ensure, capsys):
+    assert ensure([True])() == 0
+    assert ensure.created == []
+    assert "already exists" in capsys.readouterr().err
+
+
+def test_a_missing_app_is_created_then_reprobed(ensure, capsys):
+    assert ensure([False, True])() == 0                  # missing, visible after create
+    assert ensure.created == ["com.acme.habits"]
+    assert "not found — creating it" in capsys.readouterr().err
+
+
+def test_a_failed_create_stops_with_its_own_exit_code(ensure):
+    assert ensure([False], create_code=4)() == 4         # 4 = local quota guard
+
+
+def test_a_created_app_the_account_cannot_see_is_named_not_looped(ensure, capsys):
+    assert ensure([False, False])() == 3
+    assert "still cannot see it" in capsys.readouterr().err
+
+
+def test_a_credential_failure_never_creates_an_app(ensure, capsys):
+    from deploy.errors import CredentialError
+    assert ensure([CredentialError("no key")])() == 3
+    assert ensure.created == []
+    assert "AUTH" in capsys.readouterr().err

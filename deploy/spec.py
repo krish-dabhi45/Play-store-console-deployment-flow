@@ -202,6 +202,14 @@ class InputDataSafety(_In):
     # CSV is never generated here: the operator exports it, fills it in, and points
     # at it. It is validated for shape and then sent byte for byte.
     csv_path: str | None = None
+    # Answers to write into the exported template's "Response value" column, keyed
+    # by that template's own machine-readable ids (question id, or
+    # "question_id::response_id" for a per-choice row) -> the value the export uses.
+    # The ids come from the operator's own export; nothing here invents them. When
+    # set, the CSV at csv_path is treated as the TEMPLATE and filled deterministically
+    # (deploy/data_safety.render); when unset, csv_path is sent as-is. Human-owned
+    # ground truth, never LLM-written.
+    answers: dict[str, str] | None = None
     # The app's data facts in plain terms. Human-owned ground truth, kept so the
     # person filling Google's questionnaire has the answers in one place. Never
     # pushed and never LLM-written.

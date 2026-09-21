@@ -11,6 +11,8 @@ from deploy.errors import PipelineHalt
 from deploy.manufacture import PLAY_CONTENT, build_llm_client, build_user, manufacture
 from deploy.spec import PlayInput
 
+from .conftest import real_aab
+
 EXAMPLE = Path(__file__).parents[2] / "examples" / "relay-habit-tracker.play.json"
 
 DESCRIPTION = (
@@ -48,7 +50,7 @@ class ScriptedLLM:
 @pytest.fixture
 def inp(tmp_path):
     aab = tmp_path / "app-release.aab"
-    aab.write_bytes(b"aab")
+    real_aab(aab)
     raw = json.loads(EXAMPLE.read_text())
     raw["release"]["aab_path"] = str(aab)   # validate_spec checks the build exists
     return PlayInput.model_validate(raw)
@@ -215,11 +217,11 @@ def test_two_failing_locales_are_both_named_in_one_halt(cfg, inp):
 
 
 def test_second_gate_errors_join_the_same_halt(inp):
-    pinned = DeployConfig(llm_max_attempts=1, package_name="com.other.app")
+    pinned = DeployConfig(llm_max_attempts=1, target_track="production")
     with pytest.raises(PipelineHalt) as e:
         manufacture(pinned, inp, client=ScriptedLLM(GOOD))
     assert e.value.stage == "manufacture"
-    assert e.value.reasons[0].startswith("spec.package_mismatch: ")
+    assert e.value.reasons[0].startswith("spec.track_mismatch: ")
 
 
 # ------------------------------------------------------------------ CLI

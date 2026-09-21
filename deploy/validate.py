@@ -10,6 +10,7 @@ import re
 from dataclasses import dataclass
 from pathlib import Path
 
+from .artifacts import bundle_findings, image_findings
 from .config import DeployConfig
 from .spec import DeploymentSpec
 
@@ -21,7 +22,6 @@ _TITLE_PROMO = re.compile(
     r"app of the year|million downloads)(?!\w)")
 _REPEATED_SPECIAL = re.compile(r"([^\w\s])\1")
 _EMOJI = re.compile("[\U0001F000-\U0001FAFF☀-➿️]")
-_PNG, _JPEG = b"\x89PNG\r\n\x1a\n", b"\xff\xd8\xff"
 
 
 @dataclass
@@ -63,20 +63,15 @@ def title_rules(title: str, brand: str = "") -> list[ValidationError]:
 
 
 def _file_errors(spec: DeploymentSpec) -> list[ValidationError]:
-    errors = []
-    if spec.aab_path and not Path(spec.aab_path).is_file():
-        errors.append(ValidationError("bundle.missing", f"aab_path {spec.aab_path!r} does not exist"))
+    """Bundle and images, by the rules the front gate applied to the input file. A
+    spec can reach here without passing that gate — written by hand, or made before
+    a rule existed — so the checks are repeated, not assumed."""
+    findings = bundle_findings(spec.aab_path) if spec.aab_path else []
     for locale, by_type in spec.images.items():
         for image_type, paths in by_type.items():
             for p in paths:
-                try:
-                    head = Path(p).read_bytes()[:8]
-                except OSError:
-                    errors.append(ValidationError("image.missing", f"{image_type} file {p!r} does not exist"))
-                    continue
-                if not (head.startswith(_PNG) or head.startswith(_JPEG)):
-                    errors.append(ValidationError("image.format", f"{p!r} is not a PNG or JPEG"))
-    return errors
+                findings += image_findings(image_type, p, field=f"images.{locale}.{image_type}")
+    return [ValidationError(f.code, f"{f.field}: {f.message}") for f in findings]
 
 
 def validate_spec(cfg: DeployConfig, spec: DeploymentSpec) -> None:
@@ -86,10 +81,6 @@ def validate_spec(cfg: DeployConfig, spec: DeploymentSpec) -> None:
         errors.append(ValidationError(
             "listings.default_locale_missing",
             f"no listing for the default language {spec.details.default_language!r}"))
-    if cfg.package_name and spec.package_name != cfg.package_name:
-        errors.append(ValidationError(
-            "spec.package_mismatch",
-            f"spec targets {spec.package_name!r} but PLAY_PACKAGE_NAME pins {cfg.package_name!r}"))
     if cfg.target_track and spec.track.track != cfg.target_track:
         errors.append(ValidationError(
             "spec.track_mismatch",

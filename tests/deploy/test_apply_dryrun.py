@@ -11,7 +11,7 @@ from deploy.gate import Halt
 from deploy.harden import propose_for_run
 from deploy.runstate import RunStateStore, make_run_id, spec_hash
 
-from .conftest import FakeSvc, http_error, make_spec
+from .conftest import FakeSvc, http_error, make_spec, real_aab, real_screenshot
 
 
 def _fresh_app(**extra):
@@ -28,8 +28,8 @@ def _run_id(spec):
 @pytest.fixture
 def run(cfg, tmp_path, monkeypatch):
     aab, shot = tmp_path / "app.aab", tmp_path / "1.png"
-    aab.write_bytes(b"aab")
-    shot.write_bytes(b"\x89PNG\r\n\x1a\n")
+    real_aab(aab)
+    real_screenshot(shot)
     store = RunStateStore(cfg.db_path)
 
     def _run(svc, spec=None, config=None, confirm=lambda _: "y"):
@@ -424,7 +424,7 @@ def test_images_are_not_reuploaded_when_play_re_encodes_them(cfg, tmp_path, monk
     from deploy.runstate import RunStateStore
 
     shot = tmp_path / "1.png"
-    shot.write_bytes(b"\x89PNG\r\n\x1a\n original bytes")
+    real_screenshot(shot)
     local_sha = hashlib.sha256(shot.read_bytes()).hexdigest()
     REENCODED = "f" * 64
     assert REENCODED != local_sha
@@ -438,8 +438,11 @@ def test_images_are_not_reuploaded_when_play_re_encodes_them(cfg, tmp_path, monk
         return {"image": {"id": "img1", "sha256": REENCODED}}
 
     def make_svc():
-        return FakeSvc({**_fresh_app(), "edits.images.list": lambda _kw: {
-            "images": list(remote_state["images"])}, "edits.images.upload": upload})
+        # the app already holds the release's bundle: this spec uploads none, so
+        # without it the version-code precondition halts before any image work.
+        return FakeSvc({**_fresh_app(**{"edits.bundles.list": {"bundles": [{"versionCode": 42}]}}),
+                        "edits.images.list": lambda _kw: {"images": list(remote_state["images"])},
+                        "edits.images.upload": upload})
 
     svc1 = make_svc()
     monkeypatch.setattr(apply, "make_client", lambda _: svc1)
@@ -479,8 +482,8 @@ def test_a_changed_image_file_is_still_detected_after_the_mapping_is_learned(cfg
 def preflight(cfg, tmp_path, monkeypatch):
     import deploy.cli as cli
     aab, shot = tmp_path / "app.aab", tmp_path / "1.png"
-    aab.write_bytes(b"aab")
-    shot.write_bytes(b"\x89PNG\r\n\x1a\n")
+    real_aab(aab)
+    real_screenshot(shot)
     spec = make_spec().model_copy(update={
         "aab_path": str(aab), "images": {"en-US": {"phoneScreenshots": [str(shot)]}}})
     path = tmp_path / "spec.json"
@@ -528,3 +531,74 @@ def test_preflight_reports_a_missing_key_as_auth(cfg, tmp_path, monkeypatch, cap
                         lambda env: cfg.model_copy(update={"service_account_json": ""}))
     assert cli.main(["preflight", "--spec", str(path)]) == 3
     assert "AUTH" in capsys.readouterr().err
+
+
+# ------------------------------------------------- manual review gate (6a: before commit)
+
+def test_review_gate_prompts_after_the_dry_run_and_before_commit(run, capsys):
+    """The human sees what will go live only once Google has accepted it: the
+    prompt lands after edits.validate and before edits.commit."""
+    asked = {"paths": None}
+    svc = FakeSvc(_fresh_app())
+
+    def confirm(_prompt):
+        asked["paths"] = list(svc.paths())
+        return "y"
+
+    assert run(svc, confirm=confirm)["status"] == "committed"
+    p = asked["paths"]
+    assert "edits.validate" in p and "edits.commit" not in p
+    assert "READY TO PUBLISH" in capsys.readouterr().err
+
+
+def test_declining_the_review_publishes_nothing(run):
+    from deploy.gate import Halt
+    svc = FakeSvc(_fresh_app())
+    with pytest.raises(Halt):
+        run(svc, confirm=lambda _: "n")
+    p = svc.paths()
+    assert "edits.validate" in p and "edits.commit" not in p and "edits.delete" in p
+    assert run.store.result(_run_id(run.last_spec)) == "halted"
+    assert [e.error_class.value for e in run.store.ledger_for_run(_run_id(run.last_spec))] == ["DECLINED"]
+
+
+def test_require_approval_off_skips_the_review_gate(run, cfg, capsys):
+    def boom(_):
+        raise AssertionError("review gate must not prompt when approval is off")
+    svc = FakeSvc(_fresh_app())
+    assert run(svc, config=cfg.model_copy(update={"require_approval": False}),
+               confirm=boom)["status"] == "committed"
+    assert "READY TO PUBLISH" not in capsys.readouterr().err
+
+
+def test_a_conflict_at_commit_does_not_ask_for_review_twice(run):
+    prompts, commits = {"n": 0}, {"n": 0}
+
+    def commit(_kw):
+        commits["n"] += 1
+        if commits["n"] == 1:
+            raise http_error(409, "edit expired")
+        return {}
+
+    def confirm(_):
+        prompts["n"] += 1
+        return "y"
+
+    assert run(FakeSvc({**_fresh_app(), "edits.commit": commit}), confirm=confirm)["status"] == "committed"
+    assert commits["n"] == 2 and prompts["n"] == 1
+
+
+# ------------------------------------------- release naming a bundle nobody has (2a)
+
+def test_a_bundleless_release_on_a_fresh_app_halts_before_any_store_write(cfg, tmp_path, monkeypatch):
+    """version_codes point at a bundle the store lacks and this spec uploads none:
+    Google answers 404 (reads like a missing app), so it is decided locally first.
+    Calls deploy() directly — the `run` fixture force-adds an aab, which would make
+    the plan upload a bundle and satisfy the very code this asserts on."""
+    svc = FakeSvc(_fresh_app())               # fresh app: no bundles on the store
+    monkeypatch.setattr(apply, "make_client", lambda _: svc)
+    store = RunStateStore(str(tmp_path / "runs.db"))
+    spec = make_spec()                        # version_codes [42], aab_path None
+    with pytest.raises(PreconditionError, match="version code"):
+        deploy(cfg, spec, store=store, confirm=lambda _: "y")
+    assert "edits.tracks.update" not in svc.paths() and "edits.commit" not in svc.paths()

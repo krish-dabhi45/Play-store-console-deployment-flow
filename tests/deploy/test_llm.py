@@ -15,7 +15,10 @@ import httpx
 import pytest
 
 from deploy.llm import NvidiaClient, NvidiaError
+from tests.deploy.conftest import _aab_bytes
 from tests.deploy.test_manufacture import EXAMPLE as EXAMPLE_PATH
+
+_AAB = _aab_bytes()
 
 
 def sse(*chunks: dict, done: bool = True) -> bytes:
@@ -328,7 +331,7 @@ def test_manufacture_cli_reports_an_llm_failure_instead_of_a_traceback(tmp_path,
     from deploy.llm import NvidiaError as _NvidiaError
 
     aab = tmp_path / "app-release.aab"
-    aab.write_bytes(b"aab")
+    aab.write_bytes(_AAB)
     raw = json.loads(EXAMPLE_PATH.read_text())
     raw["release"]["aab_path"] = str(aab)
     inp = tmp_path / "in.json"
@@ -490,7 +493,7 @@ def test_manufacture_runs_end_to_end_on_the_real_client(tmp_path):
     from tests.deploy.test_manufacture import DESCRIPTION, EXAMPLE, GOOD
 
     aab = tmp_path / "app-release.aab"
-    aab.write_bytes(b"aab")
+    aab.write_bytes(_AAB)
     raw = json.loads(EXAMPLE.read_text())
     raw["release"]["aab_path"] = str(aab)
     inp = PlayInput.model_validate(raw)

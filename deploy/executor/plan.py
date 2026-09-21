@@ -111,3 +111,18 @@ def make_plan(cfg: DeployConfig, spec: DeploymentSpec, observed: ObservedState,
         ops.append(Op("commit", "committed", {}, irreversible=track_name == "production"))
 
     return Plan(ops)
+
+
+def unsatisfiable_version_codes(spec, observed, plan: Plan) -> list[str]:
+    """Version codes this release points at that will not exist when it commits.
+
+    A track release may only reference a bundle Google already holds. If the code
+    is not on the store and this plan uploads nothing, the commit is guaranteed to
+    fail with "The following APK version codes could not be found" — which arrives
+    as a 404 and therefore reads like a MISSING APP, sending the operator off to
+    create a second shell. Deciding it from state we already have keeps that wrong
+    turn, and a pointless edit, out of the store entirely."""
+    if plan.has("upload_bundle"):
+        return []          # the upload supplies the code this release names
+    return [str(c) for c in spec.track.release.version_codes
+            if str(c) not in observed.bundle_version_codes]

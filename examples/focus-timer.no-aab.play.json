@@ -1,0 +1,40 @@
+{
+  "app": {
+    "package_name": "com.example.focustimer",
+    "name": "Focus Timer",
+    "default_locale": "en-US",
+    "locales": [],
+    "category": "PRODUCTIVITY"
+  },
+  "concept": {
+    "pitch": "A focus timer built on the Pomodoro method. You pick a work length and a break length, start the timer, and the app counts down a work interval followed by a break, then repeats. After every fourth work interval it schedules a longer break. Each finished interval is logged with its date, length and the label you gave it, so the history screen shows how many focused minutes you spent each day and which labels they went to. A weekly chart totals focused minutes per day. Timers keep running when the screen is off and post a notification when an interval ends; a quiet-hours setting silences those notifications between two times you choose. Everything is stored on the device and works with no account and no network. Free with unlimited timers; a one-time paid upgrade adds custom interval presets and CSV export of the history.",
+    "features": [],
+    "audience": "",
+    "tone": "clear, friendly",
+    "changelog": []
+  },
+  "contact": {
+    "email": "support@focustimer.com",
+    "website": "https://www.focustimer.com/focus-timer/support",
+    "phone": ""
+  },
+  "urls": {
+    "privacy_policy_url": "https://www.focustimer.com/focus-timer/privacy"
+  },
+  "release": {
+    "track": "internal",
+    "aab_path": null,
+    "version_codes": [
+      1
+    ],
+    "status": "draft"
+  },
+  "data_safety": {
+    "collected": []
+  },
+  "media": {
+    "phoneScreenshots": [],
+    "icon": null,
+    "featureGraphic": null
+  }
+}

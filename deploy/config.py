@@ -2,9 +2,11 @@
 
 Reads .env the same way playconsole does — both go through envfile.collect().
 
-What to deploy (package, track, build, rollout, content) lives in the input
-file. This holds only credentials, runtime knobs, and two optional SAFETY PINS:
-if PLAY_PACKAGE_NAME / PLAY_TARGET_TRACK are set, a spec aimed elsewhere halts.
+What to deploy — package, track, build, rollout, content — lives in the input
+file, its only source. This holds credentials, runtime knobs, and one optional
+SAFETY PIN: PLAY_TARGET_TRACK, which refuses a spec aimed at another track. There
+is deliberately no package pin; app.package_name in the input file is the single
+answer, so there is never a second one to disagree with it.
 """
 from __future__ import annotations
 
@@ -29,7 +31,6 @@ class ConfigError(Exception):
 
 class DeployConfig(BaseModel):
     service_account_json: str = ""          # required for plan/deploy, not manufacture
-    package_name: str | None = None         # safety pin
     target_track: str | None = None         # safety pin
     db_path: str = "deploy_runs.db"
     max_retries: int = 5
@@ -59,7 +60,6 @@ class DeployConfig(BaseModel):
 
 _ENV = {
     "service_account_json": "PLAY_SERVICE_ACCOUNT_JSON",
-    "package_name": "PLAY_PACKAGE_NAME",
     "target_track": "PLAY_TARGET_TRACK",
     "db_path": "PLAY_DB_PATH",
     "max_retries": "PLAY_MAX_RETRIES",

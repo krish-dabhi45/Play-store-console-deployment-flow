@@ -7,7 +7,7 @@ import logging
 
 from ..config import DeployConfig
 from ..errors import CredentialError, ErrorClass, LedgerEntry, classify
-from ..gate import Halt, gate
+from ..gate import Halt, gate, review_gate
 from ..lock import app_lock
 from ..retry import with_retry
 from ..runstate import RunStateStore, make_run_id, spec_hash
@@ -15,7 +15,7 @@ from ..spec import DeploymentSpec
 from ..validate import ValidationHalt, validate_spec
 from . import client
 from .auth import make_client
-from .plan import NON_EDIT_PHASES, Op, _sha256, make_plan
+from .plan import NON_EDIT_PHASES, Op, _sha256, make_plan, unsatisfiable_version_codes
 from .state import get_state
 
 log = logging.getLogger(__name__)
@@ -172,6 +172,19 @@ def _deploy_locked(cfg: DeployConfig, spec: DeploymentSpec, store: RunStateStore
         raise
     observed, plan = _read(cfg, svc, store, run_id, spec)
 
+    # 2a. a release that names a bundle nobody has can only fail, and it fails as a
+    # 404 that reads like a missing app. Decided here, from state already read, so
+    # no edit is spent and the reason names the actual fix.
+    missing = unsatisfiable_version_codes(spec, observed, plan)
+    if missing:
+        _abandon(svc, store, run_id, spec.package_name, observed.edit_id)
+        reason = (f"release on track {spec.track.track!r} points at version code(s) "
+                  f"{', '.join(missing)}, which are not uploaded, and this run uploads no "
+                  f"bundle — set release.aab_path to the bundle that carries them")
+        record_halt(store, run_id, ErrorClass.NOT_FOUND, "version_codes", reason)
+        store.mark_status(run_id, "halted")
+        raise PreconditionError(reason)
+
     # 3. gate irreversible ops (prod / staged rollout)
     try:
         gate(plan, require_approval=cfg.require_approval, confirm=confirm)
@@ -201,6 +214,7 @@ def _deploy_locked(cfg: DeployConfig, spec: DeploymentSpec, store: RunStateStore
     # 5-7: edit ops -> dry-run validate -> commit. A 409 (edit expired/concurrent) is
     # reconciled ONCE: abandon, re-read, re-plan, retry on a fresh edit (PRD §12).
     edit_id = observed.edit_id
+    reviewed = False
     for attempt in range(2):
         try:
             for op in plan.edit_ops():
@@ -213,12 +227,25 @@ def _deploy_locked(cfg: DeployConfig, spec: DeploymentSpec, store: RunStateStore
             # rather than throwing away every staged op.
             with_retry(lambda: client.validate_edit(svc, spec.package_name, edit_id),
                        cfg.max_retries, cfg.backoff_cap_s)
+            # 6a. MANUAL REVIEW — everything is staged and Google accepted it; a human
+            # approves before the commit publishes. Asked ONCE (the content is the same
+            # on a conflict retry). Decline abandons the edit below: nothing published.
+            if not reviewed:
+                review_gate(plan, spec, require_approval=cfg.require_approval, confirm=confirm)
+                reviewed = True
             # 7. atomic commit. NOT retried: a commit that landed but answered 5xx
             # would fail its retry with a confusing 400/404. Losing the edit is the
             # recoverable outcome — re-running the same spec rebuilds it.
             client.commit_edit(svc, spec.package_name, edit_id)
             store.mark(run_id, "committed")
             break
+        except Halt:
+            # Declined at review: nothing is published. A decision, not a store error.
+            _abandon(svc, store, run_id, spec.package_name, edit_id)
+            record_halt(store, run_id, ErrorClass.DECLINED,
+                        ",".join(op.key for op in plan.edit_ops()) or None, "declined at review")
+            store.mark_status(run_id, "halted")
+            raise
         except Exception as e:
             _abandon(svc, store, run_id, spec.package_name, edit_id)
             if attempt == 0 and classify(e).error_class == ErrorClass.CONFLICT:

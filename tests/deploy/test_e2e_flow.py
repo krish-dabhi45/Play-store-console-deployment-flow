@@ -17,7 +17,7 @@ from deploy.executor import apply
 from deploy.runstate import RunStateStore, make_run_id, spec_hash
 from deploy.spec import DeploymentSpec
 
-from .conftest import FakeSvc, http_error
+from .conftest import FakeSvc, http_error, real_aab
 from .test_manufacture import EXAMPLE, GOOD, CountingClient
 
 FRESH = {"edits.details.get": {}, "edits.listings.list": {"listings": []},
@@ -31,7 +31,7 @@ def flow(tmp_path, monkeypatch):
     import deploy.cli as cli
 
     aab = tmp_path / "app-release.aab"
-    aab.write_bytes(b"not a real bundle")
+    real_aab(aab)
     raw = json.loads(EXAMPLE.read_text())
     raw["release"]["aab_path"] = str(aab)
     raw["app"]["name"] = "Relay"
@@ -43,12 +43,28 @@ def flow(tmp_path, monkeypatch):
     monkeypatch.setattr(cli, "load_config", lambda env: cfg)
     monkeypatch.setattr("deploy.manufacture.OUTPUT_DIR", tmp_path / "output")
 
+    # The app stage shells out to `python -m playconsole`, which drives a real
+    # Chrome and creates a REAL app. Stubbed here so the run stays offline; the
+    # stub records the package and returns whatever the test asks for.
+    create_calls, create_code = [], {"v": 0}
+
+    def fake_create(env, inp_):
+        create_calls.append(inp_.app.package_name)
+        return create_code["v"]
+
+    monkeypatch.setattr(cli, "_create_shell", fake_create)
+
     class Flow:
         input_path = str(inp)
         config = cfg
         out = tmp_path / "output" / "bz.relay.app-1.json"
+        creates = create_calls
 
         llm = None
+
+        def create_returns(self, code):
+            """Make the stubbed app-shell create fail (4 = local quota guard)."""
+            create_code["v"] = code
 
         def manufacture(self, *answers):
             self.llm = CountingClient(*answers)
@@ -204,19 +220,44 @@ def test_run_does_input_to_committed_in_one_command(flow, capsys):
     out = capsys.readouterr()
     assert flow.out.exists()                                   # manufacture wrote the spec
     assert svc.paths()[-2:] == ["edits.validate", "edits.commit"]
-    for stage in ("manufacture", "plan", "deploy"):
+    for stage in ("manufacture", "app", "plan", "deploy"):
         assert stage in out.err
-    assert "3/3 stages OK" in out.err
+    assert "4/4 stages OK" in out.err
+    assert flow.creates == []                    # the app already existed: no create spent
 
 
-def test_run_stops_at_the_first_failing_stage(flow, capsys):
-    """plan cannot reach the app, so deploy must never be attempted."""
-    svc = flow.against(FakeSvc({"edits.insert": http_error(404)}))
-    assert flow.run(TITLED, "--yes") == 3                       # plan's own exit code
+def test_run_creates_the_missing_app_then_carries_on_to_commit(flow, capsys):
+    """The default flow, first deploy of a brand-new package: Google 404s the
+    probe, the shell is created, and the SAME run goes on to commit — no second
+    command, no flag."""
+    seen = {"n": 0}
+
+    def insert(_kw):
+        seen["n"] += 1
+        if seen["n"] == 1:
+            raise http_error(404)                # probe: app does not exist yet
+        return {"id": f"edit{seen['n']}"}        # after the create, it does
+
+    svc = flow.against(FakeSvc({**FRESH, "edits.insert": insert}))
+    assert flow.run(TITLED, "--yes") == 0
 
     err = capsys.readouterr().err
-    assert "HALTED at stage 2/3 (plan)" in err
-    assert "did not run: deploy" in err
+    assert "not found — creating it" in err
+    assert flow.creates == ["bz.relay.app"]      # created once, for the input's package
+    assert "4/4 stages OK" in err
+    assert svc.paths()[-2:] == ["edits.validate", "edits.commit"]
+
+
+def test_run_stops_at_the_app_stage_when_the_shell_cannot_be_created(flow, capsys):
+    """The app is missing and the create refuses (4 = local quota guard), so
+    nothing after it runs and the create's own exit code comes back."""
+    svc = flow.against(FakeSvc({**FRESH, "edits.insert": http_error(404)}))
+    flow.create_returns(4)
+    assert flow.run(TITLED, "--yes") == 4
+
+    err = capsys.readouterr().err
+    assert "HALTED at stage 2/4 (app)" in err
+    assert "did not run: plan, deploy" in err
     assert "edits.commit" not in svc.paths()
 
 
@@ -228,7 +269,7 @@ def test_run_prints_the_ledger_reason_when_deploy_halts(flow, capsys):
     assert flow.run(TITLED, "--yes") == 2
 
     err = capsys.readouterr().err
-    assert "HALTED at stage 3/3 (deploy)" in err
+    assert "HALTED at stage 4/4 (deploy)" in err
     assert "why it halted (from the ledger):" in err
     assert "DATA_REJECTED" in err and "title too long" in err
     assert "status --run-id" in err
@@ -239,7 +280,7 @@ def test_run_plan_only_never_commits(flow, capsys):
     svc = flow.against(FakeSvc(dict(FRESH)))
     assert flow.run(TITLED, "--plan-only") == 0
 
-    assert "2/2 stages OK" in capsys.readouterr().err
+    assert "3/3 stages OK" in capsys.readouterr().err
     assert "edits.commit" not in svc.paths()
     assert not any(x.split(".")[-1] in ("update", "patch", "upload") for x in svc.paths())
 

@@ -37,8 +37,10 @@ def _release_from_track_body(track_body: dict | None) -> Release | None:
     releases = (track_body or {}).get("releases") or []
     if not releases:
         return None
-    # ponytail: diffs only the first release; a track holding several (e.g. completed +
-    # inProgress) always re-emits set_track. Match by version code if that matters.
+    # Only the first release on the track is diffed, so a track holding several (a
+    # completed one plus a staged inProgress one) re-emits set_track every run. That
+    # over-writes rather than under-writes, so it is safe; making it exact means
+    # matching by version code.
     r = releases[0]
     try:
         return Release(version_codes=[int(v) for v in r.get("versionCodes", [])],

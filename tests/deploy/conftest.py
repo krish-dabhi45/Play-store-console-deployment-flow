@@ -6,7 +6,12 @@ records the dotted method path of every .execute(). Responses are keyed by that
 path; a value may be a plain result, an HttpError to raise, or a callable(kw)
 so a test can fail a step once and succeed on retry.
 """
+import io
 import json
+import struct
+import zipfile
+import zlib
+from pathlib import Path
 
 import httplib2
 import pytest
@@ -16,6 +21,56 @@ from deploy.config import DeployConfig
 from deploy.spec import AppDetails, DataSafety, DeploymentSpec, Listing, Release, TrackSpec
 
 _UNSET = object()
+
+# Real artifacts. deploy/artifacts.py reads an image's IHDR and the bundle's zip
+# directory, so b"aab" or eight PNG magic bytes are rejected — as Google rejects
+# them. These build genuine files so fixtures exercise what an operator would hand us.
+
+def _png_bytes(width: int, height: int, *, alpha: bool) -> bytes:
+    def chunk(kind: bytes, data: bytes) -> bytes:
+        return (struct.pack(">I", len(data)) + kind + data
+                + struct.pack(">I", zlib.crc32(kind + data) & 0xFFFFFFFF))
+    pixel = bytes((40, 90, 160)) + (b"\xff" if alpha else b"")
+    raw = (b"\x00" + pixel * width) * height          # filter byte 0 = None
+    return (b"\x89PNG\r\n\x1a\n"
+            + chunk(b"IHDR", struct.pack(">IIBBBBB", width, height, 8, 6 if alpha else 2, 0, 0, 0))
+            + chunk(b"IDAT", zlib.compress(raw, 9))
+            + chunk(b"IEND", b""))
+
+
+def _aab_bytes() -> bytes:
+    """Zip with the entries that make a file an App Bundle, not an APK. Contents
+    are placeholders: shaped like a bundle so the local checks run honestly."""
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as z:
+        z.writestr("BundleConfig.pb", b"\x00placeholder")
+        z.writestr("base/manifest/AndroidManifest.xml", b"\x00placeholder")
+        z.writestr("base/dex/classes.dex", b"\x00placeholder")
+    return buf.getvalue()
+
+
+def real_aab(path) -> str:
+    Path(path).write_bytes(_aab_bytes())
+    return str(path)
+
+
+def real_png(path, width: int, height: int, *, alpha: bool = False) -> str:
+    Path(path).write_bytes(_png_bytes(width, height, alpha=alpha))
+    return str(path)
+
+
+def real_icon(path) -> str:
+    return real_png(path, 512, 512, alpha=True)        # Play: 512x512, 32-bit with alpha
+
+
+def real_screenshot(path) -> str:
+    return real_png(path, 1080, 1920)                  # Play: 320-3840 px per side
+
+
+def real_feature_graphic(path) -> str:
+    return real_png(path, 1024, 500)                   # Play: exactly 1024x500
+
+
 
 
 def http_error(status: int, message: str = "", field: str | None = None) -> HttpError:

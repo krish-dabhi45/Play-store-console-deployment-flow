@@ -332,6 +332,71 @@ def _create_shell(env: str, inp) -> int:
     return subprocess.run(argv).returncode
 
 
+def _app_exists(cfg, package_name: str) -> bool:
+    """Can this service account open an edit on the package?
+
+    That is exactly the capability plan and deploy need, and it is the only
+    question Google answers: `edits.insert` returns 404 both for "no such app" and
+    for "an app this account cannot see", which are the same thing from here. The
+    edit is deleted immediately — nothing is published and no create quota is
+    spent. Anything that is not a 404 (auth, network) is raised, never read as
+    "missing": creating an app because the key was wrong would be unrecoverable."""
+    from .executor import client
+    from .executor.auth import make_client
+
+    svc = make_client(cfg.service_account_json)
+    try:
+        edit_id = client.insert_edit(svc, package_name)["id"]
+    except Exception as e:
+        if classify(e).error_class == ErrorClass.NOT_FOUND:
+            return False
+        raise
+    client.delete_edit(svc, package_name, edit_id)
+    return True
+
+
+def _ensure_app(cfg, env: str, inp) -> int:
+    """Make the package deployable, creating the shell ONLY when Google says it is
+    missing. Part of the ordinary sequence: an operator never has to notice that a
+    first deploy needs an app and a second one does not.
+
+    It runs AFTER manufacture deliberately. A create is irreversible and
+    quota-limited (5/day, 7-day lockout after a 429), so it is spent only once a
+    listing exists to deploy — a manufacture that halts must not leave a permanent
+    app shell behind. On an app that already exists this costs two API calls and
+    changes nothing, so re-running is free."""
+    pkg = inp.app.package_name
+    try:
+        if _app_exists(cfg, pkg):
+            print(f"app shell {pkg} already exists", file=sys.stderr)
+            return 0
+    except Exception as e:
+        classified = classify(e)
+        if classified.error_class == ErrorClass.AUTH:
+            print(f"error: AUTH: {e}", file=sys.stderr)
+            return 3
+        print(f"error: {e}", file=sys.stderr)
+        return 1
+
+    print(f"app shell {pkg} not found — creating it", file=sys.stderr)
+    code = _create_shell(env, inp)
+    if code != 0:
+        return code
+    # A shell that now exists but the service account still cannot see is the one
+    # outcome that reads as success and then fails at plan with the same 404 that
+    # sent us here. Name it now, with the fix, instead of looping.
+    try:
+        if _app_exists(cfg, pkg):
+            return 0
+    except Exception as e:
+        print(f"error: {e}", file=sys.stderr)
+        return 1
+    print(f"error: NOT_FOUND — {pkg} was created, but this service account still cannot see "
+          f"it. Grant it access in Play Console -> Users and permissions (account-level, or "
+          f"invite it to this app), then re-run.", file=sys.stderr)
+    return 3
+
+
 def _print_ledger(cfg, spec_path: Path | None) -> None:
     """Name the halt from the ledger, so `run` says WHY it stopped.
 
@@ -356,16 +421,20 @@ def _print_ledger(cfg, spec_path: Path | None) -> None:
 
 
 def cmd_run(a: argparse.Namespace) -> int:
-    """create -> manufacture -> plan -> deploy, as one sequence.
+    """manufacture -> app -> plan -> deploy, as one sequence.
 
     A thin runner and nothing more: it calls the very same stage functions the
     individual subcommands call, feeds each stage's output to the next, and stops
     at the first non-zero exit. No stage behaves differently under `run`, nothing
     is retried, and nothing is pushed through a failure — the operator's judgement
     about "did stage N succeed?" is the only thing being replaced, because that is
-    the part that was living in their head."""
+    the part that was living in their head.
+
+    The `app` stage sits between manufacture and plan because plan and deploy both
+    need a shell that exists: without it a first-ever deploy dies on Google's 404
+    and the operator has to know to go and create one by hand."""
     cfg = load_config(a.env)
-    # Loaded ONCE, up front: a malformed input must be caught before --create
+    # Loaded ONCE, up front: a malformed input must be caught before the app stage
     # spends an irreversible, quota-limited app create.
     try:
         inp = load_input(a.input, cfg)
@@ -374,8 +443,8 @@ def cmd_run(a: argparse.Namespace) -> int:
 
     spec_path: Path | None = None
 
-    def stage_create() -> int:
-        return _create_shell(a.env, inp)
+    def stage_app() -> int:
+        return _ensure_app(cfg, a.env, inp)
 
     def stage_manufacture() -> int:
         nonlocal spec_path
@@ -390,8 +459,7 @@ def cmd_run(a: argparse.Namespace) -> int:
     def stage_deploy() -> int:
         return cmd_deploy(argparse.Namespace(env=a.env, spec=str(spec_path), yes=a.yes))
 
-    stages = [("create", stage_create)] if a.create else []
-    stages += [("manufacture", stage_manufacture), ("plan", stage_plan)]
+    stages = [("manufacture", stage_manufacture), ("app", stage_app), ("plan", stage_plan)]
     if not a.plan_only:
         stages.append(("deploy", stage_deploy))
 
@@ -420,15 +488,11 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--env", default=".env", help="path to the .env file")
     sub = p.add_subparsers(dest="command", required=True)
 
-    r = sub.add_parser("run", help="THE ONE COMMAND: manufacture -> plan -> deploy in order, "
+    r = sub.add_parser("run", help="THE ONE COMMAND: manufacture -> app -> plan -> deploy in order, "
                                    "stopping at the first stage that fails")
     r.add_argument("--input", required=True, help="path to play_input.json")
     r.add_argument("--out", help="where to write the manufactured spec "
                                  "(default: output/<package>-<version code>.json)")
-    r.add_argument("--create", action="store_true",
-                   help="prepend the app-shell stage (`python -m playconsole`). Off by "
-                        "default: creating an app is irreversible, quota-limited and needs "
-                        "a signed-in Chrome")
     r.add_argument("--plan-only", action="store_true",
                    help="stop after plan — manufacture and diff, never commit")
     r.add_argument("--yes", action="store_true", help="skip the approval gate (non-prod only)")

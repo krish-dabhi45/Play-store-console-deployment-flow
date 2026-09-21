@@ -7,7 +7,10 @@ import pytest
 
 from deploy.config import DeployConfig
 from deploy.errors import InputBlocked
-from deploy.input_validator import image_info, load_input, validate_input
+from deploy.artifacts import image_info
+from deploy.input_validator import load_input, validate_input
+
+from .conftest import real_aab
 
 EXAMPLE = Path(__file__).parents[2] / "examples" / "relay-habit-tracker.play.json"
 
@@ -26,7 +29,7 @@ def jpeg(w, h):
 @pytest.fixture
 def raw(tmp_path):
     aab = tmp_path / "app-release.aab"
-    aab.write_bytes(b"aab")
+    real_aab(aab)
     r = json.loads(EXAMPLE.read_text())
     r["release"]["aab_path"] = str(aab)
     return r
@@ -62,9 +65,14 @@ def test_in_progress_without_fraction_is_blocked(raw):
     assert blocked(raw) == {"release.rollout": "release.user_fraction"}
 
 
-def test_safety_pins_are_checked(raw):
-    codes = blocked(raw, DeployConfig(package_name="com.other.app", target_track="beta"))
-    assert codes == {"spec.package_mismatch": "app.package_name", "spec.track_mismatch": "release.track"}
+def test_the_track_pin_is_checked(raw):
+    assert blocked(raw, DeployConfig(target_track="beta")) == {"spec.track_mismatch": "release.track"}
+
+
+def test_the_package_name_comes_only_from_the_input(raw):
+    """No environment pin can contradict app.package_name."""
+    assert "package_name" not in DeployConfig.model_fields
+    assert validate_input(raw, DeployConfig()).app.package_name == raw["app"]["package_name"]
 
 
 def test_icon_must_be_512_rgba_png(raw, tmp_path):

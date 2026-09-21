@@ -12,20 +12,11 @@ from pathlib import Path
 from pydantic import ValidationError as PydanticError
 
 from .config import DeployConfig
+from .data_safety import DataSafetyError, completeness_findings, render
 from .errors import InputBlocked
 from .listing_text import Finding
+from .artifacts import bundle_findings, image_findings
 from .spec import IMAGE_MAX, PlayInput, Release
-
-_PNG, _JPEG = b"\x89PNG\r\n\x1a\n", b"\xff\xd8\xff"
-_PNG_RGB, _PNG_RGBA = 2, 6
-
-# Play Console Help answer/9866151 (fetched 2026-09-18).
-ICON_SIZE = (512, 512)
-ICON_MAX_BYTES = 1024 * 1024
-FEATURE_GRAPHIC_SIZE = (1024, 500)
-SCREENSHOT_SIDES = {"phoneScreenshots": (320, 3840),
-                    "sevenInchScreenshots": (1080, 7680),
-                    "tenInchScreenshots": (1080, 7680)}
 
 # The columns Google's Data Safety export carries (Play Console Help
 # answer/10787469). These two are the machine-readable pair the importer reads;
@@ -34,11 +25,14 @@ SCREENSHOT_SIDES = {"phoneScreenshots": (320, 3840),
 DATA_SAFETY_REQUIRED_COLUMNS = ("Question ID (machine readable)", "Response (machine readable)")
 
 
-def data_safety_findings(path: str) -> list[Finding]:
-    """Shape-check the operator's exported Data Safety CSV. It is never rewritten:
-    Google's importer reads the question ids in it, and this repo has no way to
-    produce or correct them, so the only safe handling is verbatim passthrough of
-    a file that at least parses and carries the machine-readable columns."""
+def data_safety_findings(path: str, answers: dict[str, str] | None = None) -> list[Finding]:
+    """Front-gate the operator's exported Data Safety CSV, BEFORE any LLM spend.
+
+    Question ids come only from the operator's export; this repo never invents
+    them. Two modes: with `answers`, the file is the TEMPLATE and the deterministic
+    fill (deploy/data_safety.render) is dry-run so an unknown key or a required
+    question left blank halts here, not at Google; without `answers`, the file is
+    sent as-is and every required question must at least be answered."""
     field = "data_safety.csv_path"
     try:
         text = Path(path).read_text(encoding="utf-8-sig")
@@ -62,69 +56,14 @@ def data_safety_findings(path: str) -> list[Finding]:
     if len(rows) < 2 or not any(any(c.strip() for c in r) for r in rows[1:]):
         return [Finding(field, "csv.no_answers",
                         f"{path!r} has the header but no answered rows")]
-    return []
+    if answers:
+        try:
+            render(text, answers)                 # dry run: fill + fail-closed validate
+        except DataSafetyError as e:
+            return [Finding(field, "csv.render", m) for m in e.reasons]
+        return []
+    return completeness_findings(text)            # sent as-is: required must be answered
 
-
-def image_info(data: bytes) -> tuple[str, int, int, int | None, int | None] | None:
-    """(format, width, height, png bit depth, png colour type) from the file
-    bytes; None if it is neither a PNG nor a JPEG with a readable size."""
-    if data.startswith(_PNG) and data[12:16] == b"IHDR" and len(data) >= 26:
-        width, height = struct.unpack(">II", data[16:24])
-        return "png", width, height, data[24], data[25]
-    if data.startswith(_JPEG):
-        i = 2
-        while i + 9 <= len(data):
-            if data[i] != 0xFF:
-                return None
-            marker = data[i + 1]
-            if marker == 0xFF:
-                i += 1
-                continue
-            if 0xC0 <= marker <= 0xCF and marker not in (0xC4, 0xC8, 0xCC):
-                height, width = struct.unpack(">HH", data[i + 5:i + 9])
-                return "jpeg", width, height, None, None
-            if marker == 0x01 or 0xD0 <= marker <= 0xD8:
-                i += 2
-                continue
-            (length,) = struct.unpack(">H", data[i + 2:i + 4])
-            i += 2 + length
-    return None
-
-
-def _image_findings(image_type: str, path: str) -> list[Finding]:
-    field = f"media.{image_type}"
-    try:
-        data = Path(path).read_bytes()
-    except OSError:
-        return [Finding(field, "image.missing", f"{path!r} does not exist")]
-    info = image_info(data)
-    if info is None:
-        return [Finding(field, "image.format", f"{path!r} is not a PNG or JPEG")]
-    fmt, w, h, depth, colour = info
-    out = []
-    if image_type == "icon":
-        if (w, h) != ICON_SIZE:
-            out.append(Finding(field, "image.dimensions", f"{path!r} is {w}x{h}; the icon must be 512x512"))
-        if (fmt, depth, colour) != ("png", 8, _PNG_RGBA):
-            out.append(Finding(field, "image.color",
-                               f"{path!r}: the icon must be a 32-bit PNG with alpha (RGBA, 8 bits per channel)"))
-        if len(data) > ICON_MAX_BYTES:
-            out.append(Finding(field, "image.too_large",
-                               f"{path!r} is {len(data)} bytes; the icon max is {ICON_MAX_BYTES}"))
-        return out
-    if image_type == "featureGraphic":
-        if (w, h) != FEATURE_GRAPHIC_SIZE:
-            out.append(Finding(field, "image.dimensions",
-                               f"{path!r} is {w}x{h}; the feature graphic must be 1024x500"))
-    else:
-        lo, hi = SCREENSHOT_SIDES[image_type]
-        if min(w, h) < lo or max(w, h) > hi:
-            out.append(Finding(field, "image.dimensions",
-                               f"{path!r} is {w}x{h}; each side must be {lo}-{hi} px"))
-    if fmt == "png" and (depth, colour) != (8, _PNG_RGB):
-        out.append(Finding(field, "image.color",
-                           f"{path!r}: must be JPEG or a 24-bit PNG with no alpha (RGB, 8 bits per channel)"))
-    return out
 
 
 def validate_input(raw: dict, cfg: DeployConfig) -> PlayInput:
@@ -136,10 +75,6 @@ def validate_input(raw: dict, cfg: DeployConfig) -> PlayInput:
             for err in e.errors()]) from None
 
     findings: list[Finding] = []
-    if cfg.package_name and inp.app.package_name != cfg.package_name:
-        findings.append(Finding("app.package_name", "spec.package_mismatch",
-                                f"input targets {inp.app.package_name!r} but PLAY_PACKAGE_NAME "
-                                f"pins {cfg.package_name!r}"))
     r = inp.release
     if cfg.target_track and r.track != cfg.target_track:
         findings.append(Finding("release.track", "spec.track_mismatch",
@@ -150,16 +85,21 @@ def validate_input(raw: dict, cfg: DeployConfig) -> PlayInput:
     except PydanticError as e:
         findings += [Finding("release.user_fraction", "release.rollout",
                              err["msg"].removeprefix("Value error, ")) for err in e.errors()]
-    if r.aab_path and not Path(r.aab_path).is_file():
-        findings.append(Finding("release.aab_path", "bundle.missing", f"{r.aab_path!r} does not exist"))
+    if r.aab_path:
+        findings += bundle_findings(r.aab_path)
     if inp.data_safety.csv_path:
-        findings += data_safety_findings(inp.data_safety.csv_path)
+        findings += data_safety_findings(inp.data_safety.csv_path, inp.data_safety.answers)
+    elif inp.data_safety.answers:
+        findings.append(Finding("data_safety.answers", "answers.no_template",
+                                "data_safety.answers were given but data_safety.csv_path is not "
+                                "set — export the Data Safety CSV from Play Console and point "
+                                "csv_path at it; the answers fill that template"))
     for image_type, paths in inp.media.by_type().items():
         if len(paths) > IMAGE_MAX[image_type]:
             findings.append(Finding(f"media.{image_type}", "image.count",
                                     f"{len(paths)} files > max {IMAGE_MAX[image_type]}"))
         for p in paths:
-            findings += _image_findings(image_type, p)
+            findings += image_findings(image_type, p)
     if findings:
         raise InputBlocked(findings)
     return inp
