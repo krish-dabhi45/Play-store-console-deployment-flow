@@ -163,8 +163,9 @@ def csv_file(tmp_path, text, name="ds.csv"):
 
 
 def test_no_csv_path_is_fine(raw):
-    """Data Safety is optional here: an operator who fills the form in the Console
-    supplies no file, and manufacture simply sends nothing."""
+    """No csv_path never BLOCKS: a listing-only run for an app whose Data safety is
+    not ready yet must stay legal. (Whether it warns depends on `collected` — see the
+    data-safety-gap tests below.)"""
     assert raw["data_safety"].get("csv_path") is None
     validate_input(raw, DeployConfig())
 
@@ -205,3 +206,38 @@ def test_a_non_utf8_file_is_a_finding(raw, tmp_path):
     p.write_bytes(b"\xff\xfe\x00bad binary")
     raw["data_safety"]["csv_path"] = str(p)
     assert blocked(raw) == {"csv.encoding": "data_safety.csv_path"}
+
+
+# ------------------------------------------------- the Data safety gap (warn, never block)
+
+def test_the_default_data_safety_is_no_and_never_warns(raw, capsys):
+    """Data safety defaults to answering the form 'No' (sent by the app stage), so the
+    ordinary input — even one carrying `collected` notes, like the relay example —
+    has nothing left unset and nothing to warn about."""
+    from deploy.input_validator import data_safety_gap
+
+    assert raw["data_safety"]["collected"]                       # notes present; still no gap
+    inp = validate_input(raw, DeployConfig())
+    assert "LEFT UNSET" not in capsys.readouterr().err
+    assert data_safety_gap(inp) is None
+
+
+def test_opting_into_collected_data_without_a_csv_warns_up_front_but_never_blocks(raw, capsys):
+    """collects_user_data: true switches the default 'No' off, and the real answers
+    need the console export. Opted in with no csv_path used to be silent and showed
+    up as a blank form after an 11-minute run; now it is said at validation, before
+    manufacture — as a note, so the run still proceeds."""
+    from deploy.input_validator import data_safety_gap
+
+    raw["app_content"] = {"collects_user_data": True}
+    inp = validate_input(raw, DeployConfig())                      # no InputBlocked
+    err = capsys.readouterr().err
+    assert "LEFT UNSET" in err and "Export to CSV" in err and "data_safety.csv_path" in err
+    assert data_safety_gap(inp) is not None
+
+
+def test_the_data_safety_note_goes_away_once_a_csv_is_given(raw, tmp_path, capsys):
+    raw["app_content"] = {"collects_user_data": True}
+    raw["data_safety"]["csv_path"] = csv_file(tmp_path, f"{HEADER}\n{ROW}\n")
+    validate_input(raw, DeployConfig())
+    assert "LEFT UNSET" not in capsys.readouterr().err

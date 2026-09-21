@@ -47,11 +47,15 @@ def review_gate(plan: Plan, spec: DeploymentSpec, require_approval: bool, confir
     if not require_approval or not ops:
         return
     r = spec.track.release
-    print("\nREADY TO PUBLISH — Google's dry run passed. Committing will make this live "
-          "on Play Console:", file=sys.stderr)
+    print("\nREADY TO PUBLISH — Google's dry run passed. Committing writes these changes "
+          "to your Play Console app:", file=sys.stderr)
     print(f"  package : {spec.package_name}", file=sys.stderr)
-    print(f"  track   : {spec.track.track} ({r.status})  version code(s) {r.version_codes}",
-          file=sys.stderr)
+    if plan.has("set_track"):
+        print(f"  release : {spec.track.track} ({r.status})  version code(s) {r.version_codes}",
+              file=sys.stderr)
+    else:
+        print("  release : none — store listing & details only (no bundle uploaded, "
+              "nothing goes to a track)", file=sys.stderr)
     for locale, listing in spec.listings.items():
         print(f"  [{locale}] title: {listing.title}", file=sys.stderr)
         print(f"        short: {listing.short_description}", file=sys.stderr)

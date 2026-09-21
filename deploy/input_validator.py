@@ -7,6 +7,7 @@ import csv
 import io
 import json
 import struct
+import sys
 from pathlib import Path
 
 from pydantic import ValidationError as PydanticError
@@ -66,6 +67,25 @@ def data_safety_findings(path: str, answers: dict[str, str] | None = None) -> li
 
 
 
+def data_safety_gap(inp: PlayInput) -> str | None:
+    """The one Data safety state that leaves the console form BLANK, as a note for
+    the operator — or None. By default the app stage answers the form "No" (the app
+    collects/shares no required user data) and saves it. Only an explicit
+    `app_content.collects_user_data: true` turns that off — and then the real answers
+    need the console export (`data_safety.csv_path`), because the form's question ids
+    exist only there. Opted in but with no export is the gap; it is said at
+    validation, before manufacture, not found at the end of a run."""
+    if inp.app_content.collects_user_data and not inp.data_safety.csv_path:
+        return ("app_content.collects_user_data is true but data_safety.csv_path is not set, "
+                "so Data safety will be LEFT UNSET: the default 'No' declaration is switched "
+                "off and the real answers need the console export's question ids. Export it "
+                "once (Play Console -> App content -> Data safety -> Export to CSV), set "
+                "data_safety.csv_path to that file and data_safety.answers to your answers; "
+                "the run then fills and sends it. Google blocks review until Data safety is "
+                "complete.")
+    return None
+
+
 def validate_input(raw: dict, cfg: DeployConfig) -> PlayInput:
     try:
         inp = PlayInput.model_validate(raw)
@@ -94,6 +114,9 @@ def validate_input(raw: dict, cfg: DeployConfig) -> PlayInput:
                                 "data_safety.answers were given but data_safety.csv_path is not "
                                 "set — export the Data Safety CSV from Play Console and point "
                                 "csv_path at it; the answers fill that template"))
+    gap = data_safety_gap(inp)
+    if gap:
+        print(f"note: {gap}", file=sys.stderr)   # a warning, not a block: listing-only runs stay legal
     for image_type, paths in inp.media.by_type().items():
         if len(paths) > IMAGE_MAX[image_type]:
             findings.append(Finding(f"media.{image_type}", "image.count",

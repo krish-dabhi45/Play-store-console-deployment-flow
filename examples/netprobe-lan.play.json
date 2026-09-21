@@ -1,0 +1,63 @@
+{
+  "app": {
+    "package_name": "com.netprobe.tools",
+    "name": "Netprobe",
+    "default_locale": "en-US",
+    "locales": [],
+    "category": "TOOLS"
+  },
+  "concept": {
+    "pitch": "A set of network checks for the Wi-Fi you are standing in. A scan sweeps the local subnet and lists every device that answers, with its IP, its MAC address, the manufacturer looked up from the OUI table, and the name it reports, so the unknown device on the network can be identified as a printer rather than guessed at. A device can be probed for the common service ports, and named by you so it is recognisable on the next scan. Ping, traceroute, DNS lookup and a whois query run against any host you type, and the ping view plots the last sixty replies so a connection that drops one packet in twenty is visible as gaps rather than an average. The Wi-Fi view lists the access points in range with their channel, band, width and signal, draws how crowded each 2.4 GHz and 5 GHz channel is, and names the least occupied one. A signal meter records readings as you walk, so a dead corner of a flat can be found and marked. Nothing is sent off the device and no account is needed. Free with the scan, ping and Wi-Fi views; a one-time purchase adds port probing, traceroute and scan history.",
+    "features": [
+      "Subnet scan listing IP, MAC, manufacturer and reported name",
+      "Ping plotted over the last sixty replies instead of averaged",
+      "Channel occupancy for 2.4 GHz and 5 GHz with the least crowded channel named",
+      "Walk-around signal meter for finding dead spots"
+    ],
+    "audience": "home network owners and IT support staff",
+    "tone": "plain, technical",
+    "changelog": [
+      "Channel occupancy chart for the 5 GHz band",
+      "Devices can be named, and keep that name across scans",
+      "Ping view plots the last sixty replies so dropped packets are visible",
+      "Fixed the OUI lookup failing for MAC addresses registered after 2024"
+    ]
+  },
+  "contact": {
+    "email": "support@netprobe.tools",
+    "website": "https://netprobe.tools/support",
+    "phone": ""
+  },
+  "urls": {
+    "privacy_policy_url": "https://netprobe.tools/privacy"
+  },
+  "release": {
+    "track": "beta",
+    "aab_path": null,
+    "version_codes": [52],
+    "status": "halted"
+  },
+  "data_safety": {
+    "collected": [
+      {
+        "data_type": "Approximate location",
+        "collected": false,
+        "shared": false,
+        "purpose": ["App functionality"],
+        "optional": false
+      },
+      {
+        "data_type": "Diagnostics",
+        "collected": true,
+        "shared": false,
+        "purpose": ["App functionality"],
+        "optional": true
+      }
+    ]
+  },
+  "media": {
+    "phoneScreenshots": [],
+    "icon": null,
+    "featureGraphic": null
+  }
+}

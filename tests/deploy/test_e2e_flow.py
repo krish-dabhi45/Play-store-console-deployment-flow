@@ -37,6 +37,7 @@ def flow(tmp_path, monkeypatch):
     raw["app"]["name"] = "Relay"
     inp = tmp_path / "play_input.json"
     inp.write_text(json.dumps(raw))
+    pkg = raw["app"]["package_name"]          # follow the example, not a hardcoded name
 
     cfg = DeployConfig(service_account_json="sa.json", db_path=str(tmp_path / "runs.db"),
                        backoff_cap_s=0, max_retries=3, require_approval=True)
@@ -50,14 +51,15 @@ def flow(tmp_path, monkeypatch):
 
     def fake_create(env, inp_):
         create_calls.append(inp_.app.package_name)
-        return create_code["v"]
+        return create_code["v"], "4976214203258972759"   # (exit code, captured app id)
 
     monkeypatch.setattr(cli, "_create_shell", fake_create)
 
     class Flow:
         input_path = str(inp)
         config = cfg
-        out = tmp_path / "output" / "bz.relay.app-1.json"
+        package = pkg
+        out = tmp_path / "output" / f"{pkg}-1.json"
         creates = create_calls
 
         llm = None
@@ -243,7 +245,7 @@ def test_run_creates_the_missing_app_then_carries_on_to_commit(flow, capsys):
 
     err = capsys.readouterr().err
     assert "not found — creating it" in err
-    assert flow.creates == ["bz.relay.app"]      # created once, for the input's package
+    assert flow.creates == [flow.package]        # created once, for the input's package
     assert "4/4 stages OK" in err
     assert svc.paths()[-2:] == ["edits.validate", "edits.commit"]
 

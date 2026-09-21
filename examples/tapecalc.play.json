@@ -1,0 +1,43 @@
+{
+  "app": {
+    "package_name": "com.tapecalc.app",
+    "name": "Tapecalc",
+    "default_locale": "en-US",
+    "locales": [],
+    "category": "PRODUCTIVITY"
+  },
+  "concept": {
+    "pitch": "An adding machine whose tape you can go back and edit. Every line you enter stays on screen as an operator, a number and a running total, and tapping a line from twenty entries ago to correct a typo recomputes everything below it rather than making you start again. A line can carry a label, so a tape reads as rent 1450, council tax 168, and prints that way. Subtotals are named and dropped in mid-tape, then referred to later by name. Percent works the way it does on a desk calculator: plus 20 percent adds tax to the running total, and a percent-of line answers what one number is of another. Numbers are rounded to two decimals for display but kept in full for the arithmetic, so a column of prices adds up to the figure on the invoice. A tape is saved with a name and date, reopened, duplicated to reuse as a template, and exported as text or CSV. There is no account, no network and no advertising. Free with unlimited tapes; a one-time purchase adds the CSV export, currency and tax presets, and a wider landscape tape.",
+    "features": [
+      "Editable tape where correcting an old line recomputes everything below it",
+      "Labelled lines and named subtotals referred to later by name",
+      "Desk-calculator percent, including percent-of between two numbers",
+      "Full-precision arithmetic behind two-decimal display"
+    ],
+    "audience": "bookkeepers, shopkeepers and anyone adding a long column of figures",
+    "tone": "plain, direct",
+    "changelog": []
+  },
+  "contact": {
+    "email": "hello@tapecalc.app",
+    "website": "https://tapecalc.app/help",
+    "phone": ""
+  },
+  "urls": {
+    "privacy_policy_url": "https://tapecalc.app/privacy"
+  },
+  "release": {
+    "track": "internal",
+    "aab_path": null,
+    "version_codes": [1],
+    "status": "draft"
+  },
+  "data_safety": {
+    "collected": []
+  },
+  "media": {
+    "phoneScreenshots": [],
+    "icon": null,
+    "featureGraphic": null
+  }
+}

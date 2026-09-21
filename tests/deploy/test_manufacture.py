@@ -72,8 +72,9 @@ def test_example_input_manufactures_full_spec(cfg, inp):
     assert listing.full_description.count("\n- ") == 8
     # everything else copied from the input file, never generated
     assert spec.package_name == "bz.relay.app"
+    # copied from the input verbatim (the passthrough contract), not a drift-prone literal
     assert (spec.details.contact_email, spec.details.contact_website, spec.details.default_language) == (
-        "mittalvagadiyaios@gmail.com", "https://beetonz.com/apps/relay/support", "en-US")
+        inp.contact.email, inp.contact.website, inp.app.default_locale)
     assert (spec.track.track, spec.track.release.version_codes, spec.track.release.status) == (
         "internal", [1], "draft")
     assert spec.track.release.release_notes == {}      # first release: no notes

@@ -1,0 +1,71 @@
+{
+  "app": {
+    "package_name": "com.marker.voicenotes",
+    "name": "Marker",
+    "default_locale": "en-US",
+    "locales": [],
+    "category": "PRODUCTIVITY"
+  },
+  "concept": {
+    "pitch": "A voice recorder built around the moment you knew it mattered. While recording, one tap drops a marker on the timeline, and a marker can be typed over afterwards with a word or two, so a fifty minute meeting is reopened at the four points worth hearing again rather than scrubbed through. Recording continues with the screen off and survives a phone call, and a widget starts one without opening the app. When the recording stops, it is transcribed on the device with no network, and the text scrolls in step with playback so tapping a sentence jumps the audio to it. Pauses longer than a set gap are drawn as breaks in the waveform, which is usually where a speaker changed. Playback runs from half speed to triple, and a silence-skip setting steps over the gaps. A recording exports as an m4a file, as plain text, or as text with a timestamp on every marker. Files are named by date and place if you allow it, and stay on the device. Free for recordings up to ten minutes; a one-time purchase removes the limit and adds the export formats and transcription of imported audio.",
+    "features": [
+      "Markers dropped with one tap while recording, labelled afterwards",
+      "On-device transcription that scrolls in step with playback",
+      "Long pauses drawn as breaks in the waveform",
+      "Export as m4a, plain text, or text with a timestamp on every marker"
+    ],
+    "audience": "students, journalists and anyone recording meetings and interviews",
+    "tone": "plain, direct",
+    "changelog": [
+      "On-device transcription, with no audio leaving the phone",
+      "Tapping a transcript sentence jumps playback to that point",
+      "Silence skip, and playback up to triple speed",
+      "Recording now survives an incoming phone call instead of ending",
+      "Fixed markers shifting by a second or two in recordings over an hour"
+    ]
+  },
+  "contact": {
+    "email": "support@markerapp.io",
+    "website": "https://markerapp.io/support",
+    "phone": ""
+  },
+  "urls": {
+    "privacy_policy_url": "https://markerapp.io/privacy"
+  },
+  "release": {
+    "track": "beta",
+    "aab_path": null,
+    "version_codes": [41],
+    "status": "completed"
+  },
+  "data_safety": {
+    "collected": [
+      {
+        "data_type": "Audio files",
+        "collected": false,
+        "shared": false,
+        "purpose": ["App functionality"],
+        "optional": false
+      },
+      {
+        "data_type": "Approximate location",
+        "collected": false,
+        "shared": false,
+        "purpose": ["App functionality"],
+        "optional": true
+      },
+      {
+        "data_type": "Crash logs",
+        "collected": true,
+        "shared": false,
+        "purpose": ["App functionality"],
+        "optional": true
+      }
+    ]
+  },
+  "media": {
+    "phoneScreenshots": [],
+    "icon": null,
+    "featureGraphic": null
+  }
+}

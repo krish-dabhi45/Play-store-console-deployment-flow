@@ -1,0 +1,58 @@
+{
+  "app": {
+    "package_name": "com.rekey.bulkrename",
+    "name": "Rekey",
+    "default_locale": "en-US",
+    "locales": [],
+    "category": "TOOLS"
+  },
+  "concept": {
+    "pitch": "Bulk file renaming with a preview you can read before anything changes. You pick a folder, then build a name from tokens: the original name, a counter with a chosen width and start value, the file's date in a format you write out, and for photos the camera model, lens, ISO and shutter speed read from the EXIF block. Find and replace runs as plain text or as a regular expression with capture groups, so IMG_4417.JPG becomes 2026-03-14 Lisbon 017.jpg in one pass. The preview is a two-column table of the current name against the new one, with any collision or illegal character marked in red before the rename is allowed to run. A rename writes a journal entry, and undo puts every file in the batch back to the name it had, even after the app has been closed. Filters limit a batch by extension, by size or by date range. Free for 25 files per batch; a one-time purchase removes the limit and adds saved rename presets and folder-by-folder recursion.",
+    "features": [
+      "Names built from counters, date formats and EXIF fields",
+      "Find and replace as plain text or a regular expression with capture groups",
+      "Two-column preview that marks collisions and illegal characters first",
+      "Undo that restores a whole batch from a journal, even after a restart"
+    ],
+    "audience": "photographers and anyone tidying a folder of badly named files",
+    "tone": "plain, technical",
+    "changelog": []
+  },
+  "contact": {
+    "email": "support@rekey.tools",
+    "website": "https://rekey.tools/help",
+    "phone": ""
+  },
+  "urls": {
+    "privacy_policy_url": "https://rekey.tools/privacy"
+  },
+  "release": {
+    "track": "internal",
+    "aab_path": null,
+    "version_codes": [1],
+    "status": "draft"
+  },
+  "data_safety": {
+    "collected": [
+      {
+        "data_type": "Photos",
+        "collected": false,
+        "shared": false,
+        "purpose": ["App functionality"],
+        "optional": false
+      },
+      {
+        "data_type": "Files and docs",
+        "collected": false,
+        "shared": false,
+        "purpose": ["App functionality"],
+        "optional": false
+      }
+    ]
+  },
+  "media": {
+    "phoneScreenshots": [],
+    "icon": null,
+    "featureGraphic": null
+  }
+}

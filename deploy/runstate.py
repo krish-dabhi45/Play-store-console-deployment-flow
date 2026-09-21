@@ -37,6 +37,11 @@ CREATE TABLE IF NOT EXISTS image_shas (
   seen_at TEXT NOT NULL,
   PRIMARY KEY (package, local_sha)
 );
+CREATE TABLE IF NOT EXISTS app_ids (
+  package TEXT PRIMARY KEY,
+  app_id TEXT NOT NULL,      -- the numeric Play Console id of the app this flow created
+  created_at TEXT NOT NULL
+);
 CREATE TABLE IF NOT EXISTS ledger (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
   run_id TEXT NOT NULL,
@@ -162,6 +167,24 @@ class RunStateStore:
             rows = conn.execute("SELECT local_sha, remote_sha FROM image_shas WHERE package = ?",
                                 (package,)).fetchall()
             return {r["local_sha"]: r["remote_sha"] for r in rows}
+
+    def remember_app_id(self, package: str, app_id: str) -> None:
+        """Keep the console id of an app this flow created, keyed by package.
+
+        The console's App-content endpoints address an app by this numeric id and
+        the androidpublisher API never exposes it, so it exists only at the moment
+        the create returns. Kept here, a later run finds the app existing and pushes
+        App content to it with no operator input; forgotten, the app the flow made
+        is unreachable without hand-typing its id."""
+        with self._connect() as conn:
+            conn.execute("INSERT OR REPLACE INTO app_ids (package, app_id, created_at) "
+                         "VALUES (?, ?, ?)", (package, app_id, _now()))
+
+    def app_id_for(self, package: str) -> str | None:
+        with self._connect() as conn:
+            row = conn.execute("SELECT app_id FROM app_ids WHERE package = ?",
+                               (package,)).fetchone()
+            return row["app_id"] if row else None
 
     def mark_status(self, run_id: str, status: str) -> None:
         with self._connect() as conn:

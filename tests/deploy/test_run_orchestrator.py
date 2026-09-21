@@ -11,9 +11,14 @@ from types import SimpleNamespace
 import pytest
 
 import deploy.cli as cli
+from deploy.spec import PlayInput
 
-INPUT = SimpleNamespace(app=SimpleNamespace(
-    package_name="com.acme.habits", name="Habits", default_locale="en-US"))
+INPUT = PlayInput.model_validate({
+    "app": {"package_name": "com.acme.habits", "name": "Habits", "default_locale": "en-US"},
+    "concept": {"pitch": "A habit tracker."},
+    "contact": {"email": "dev@acme.com"},
+    "release": {"version_codes": [1]},
+})
 
 
 @pytest.fixture
@@ -127,7 +132,7 @@ def ensure(cfg, monkeypatch):
 
         def create(_env, inp):
             created.append(inp.app.package_name)
-            return create_code
+            return create_code, "4976214203258972759"   # (exit code, captured app id)
 
         monkeypatch.setattr(cli, "_app_exists", probe)
         monkeypatch.setattr(cli, "_create_shell", create)
@@ -163,3 +168,121 @@ def test_a_credential_failure_never_creates_an_app(ensure, capsys):
     assert ensure([CredentialError("no key")])() == 3
     assert ensure.created == []
     assert "AUTH" in capsys.readouterr().err
+
+
+# --------------------------------------------------- App content (steps 1-11)
+
+def _content_input(**app_content):
+    return PlayInput.model_validate({
+        "app": {"package_name": "com.acme.habits", "name": "Habits", "category": "LIFESTYLE"},
+        "concept": {"pitch": "A habit tracker."},
+        "contact": {"email": "dev@acme.com", "website": "https://acme.com/support"},
+        "urls": {"privacy_policy_url": "https://acme.com/privacy"},
+        "release": {"version_codes": [1]},
+        "app_content": app_content,
+    })
+
+
+def test_content_args_maps_the_input_to_playconsole_flags():
+    s = " ".join(cli._content_args(_content_input(contains_ads=True,
+                                                  target_age_bands=["16_17", "18_PLUS"])))
+    assert "--privacy-policy https://acme.com/privacy" in s
+    assert "--ads yes" in s                                  # contains_ads True
+    assert "--category LIFESTYLE" in s
+    assert "--contact-email dev@acme.com" in s and "--website https://acme.com/support" in s
+    assert "--age-bands 16_17 18_PLUS" in s
+    assert "--no-data-collection" in s                       # no csv, no collected facts
+    assert all(f in s for f in ("--no-sign-in-required", "--no-financial-features",
+                                "--no-health-features", "--not-government"))
+    assert "--content-rating dev@acme.com" in s
+
+
+def test_data_safety_is_answered_no_by_default_even_with_collected_notes():
+    """The Data safety answer is 'No', saved — by default, like the other declarations.
+    `data_safety.collected` is notes for a human and must NOT switch it off (that was
+    the regression: the relay example carried notes and its form came out blank)."""
+    inp = PlayInput.model_validate({
+        "app": {"package_name": "com.acme.habits"}, "concept": {"pitch": "x"},
+        "contact": {"email": "d@a.com"}, "release": {"version_codes": [1]},
+        "data_safety": {"collected": [{"data_type": "Photos", "collected": True,
+                                       "shared": False, "purpose": ["App functionality"],
+                                       "optional": False}]}})
+    assert "--no-data-collection" in " ".join(cli._content_args(inp))
+
+
+def test_only_an_explicit_opt_in_switches_the_no_declaration_off():
+    inp = PlayInput.model_validate({
+        "app": {"package_name": "com.acme.habits"}, "concept": {"pitch": "x"},
+        "contact": {"email": "d@a.com"}, "release": {"version_codes": [1]},
+        "app_content": {"collects_user_data": True}})
+    assert "--no-data-collection" not in " ".join(cli._content_args(inp))
+
+
+def test_an_existing_app_with_an_app_id_gets_its_content_pushed(cfg, monkeypatch):
+    pushed = {}
+    monkeypatch.setattr(cli, "_app_exists", lambda _c, _p: True)
+    monkeypatch.setattr(cli, "_push_content",
+                        lambda env, app_id, inp: pushed.update(app_id=app_id) or 0)
+    inp = _content_input()
+    inp = inp.model_copy(update={"app": inp.app.model_copy(update={"app_id": "4976214203258972759"})})
+    assert cli._ensure_app(cfg, ".env", inp) == 0
+    assert pushed["app_id"] == "4976214203258972759"       # content pushed to the existing app
+
+
+def test_an_existing_app_without_an_app_id_names_what_to_add(cfg, monkeypatch, capsys):
+    """An app this flow never created and whose id the input does not carry: nothing
+    to push to — say so, name the fix, do not fail the run."""
+    monkeypatch.setattr(cli, "_app_exists", lambda _c, _p: True)
+    monkeypatch.setattr(cli, "_push_content", lambda *a: (_ for _ in ()).throw(
+        AssertionError("must not push without an app id")))
+    assert cli._ensure_app(cfg, ".env", _content_input()) == 0
+    err = capsys.readouterr().err
+    assert "not created by this flow" in err and "app.app_id" in err   # names the exact fix
+
+
+# ------------------------------------ the flow remembers the apps it creates (root fix)
+
+def test_the_created_app_id_is_remembered_and_the_next_run_converges_on_it(cfg, monkeypatch):
+    """Run 1 creates the shell and captures the id; run 2 finds the app existing and
+    pushes App content to it with NO app_id in the input. Before this the id was
+    captured and discarded, so an app the flow itself made was unreachable on the
+    next run without hand-typing its id — the root of 'nothing gets pushed'."""
+    from deploy.runstate import RunStateStore
+
+    probes = iter([False, True])                         # run 1: missing, then visible
+    monkeypatch.setattr(cli, "_app_exists", lambda _c, _p: next(probes))
+    monkeypatch.setattr(cli, "_create_shell", lambda env, inp: (0, "4976214203258972759"))
+    assert cli._ensure_app(cfg, ".env", _content_input()) == 0
+    assert RunStateStore(cfg.db_path).app_id_for("com.acme.habits") == "4976214203258972759"
+
+    pushed = {}
+    monkeypatch.setattr(cli, "_app_exists", lambda _c, _p: True)   # run 2: it exists
+    monkeypatch.setattr(cli, "_push_content",
+                        lambda env, app_id, inp: pushed.update(app_id=app_id) or 0)
+    assert cli._ensure_app(cfg, ".env", _content_input()) == 0    # input carries no app_id
+    assert pushed["app_id"] == "4976214203258972759"
+
+
+def test_a_create_that_exits_3_still_remembers_the_id(cfg, monkeypatch):
+    """Exit 3 = the app EXISTS but its content did not finish. The id must be kept so
+    the next run can finish it, instead of the app being orphaned."""
+    from deploy.runstate import RunStateStore
+
+    monkeypatch.setattr(cli, "_app_exists", lambda _c, _p: False)
+    monkeypatch.setattr(cli, "_create_shell", lambda env, inp: (3, "4976214203258972759"))
+    assert cli._ensure_app(cfg, ".env", _content_input()) == 3
+    assert RunStateStore(cfg.db_path).app_id_for("com.acme.habits") == "4976214203258972759"
+
+
+def test_an_input_app_id_wins_over_the_remembered_one(cfg, monkeypatch):
+    from deploy.runstate import RunStateStore
+
+    RunStateStore(cfg.db_path).remember_app_id("com.acme.habits", "111")
+    pushed = {}
+    monkeypatch.setattr(cli, "_app_exists", lambda _c, _p: True)
+    monkeypatch.setattr(cli, "_push_content",
+                        lambda env, app_id, inp: pushed.update(app_id=app_id) or 0)
+    inp = _content_input()
+    inp = inp.model_copy(update={"app": inp.app.model_copy(update={"app_id": "222"})})
+    assert cli._ensure_app(cfg, ".env", inp) == 0
+    assert pushed["app_id"] == "222"

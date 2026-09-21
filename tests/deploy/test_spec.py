@@ -120,6 +120,26 @@ def test_api_bodies_use_discovery_field_names(spec):
     assert body["versionCodes"] == ["42"]          # int64 -> STRINGS
     assert "userFraction" not in body               # completed => no fraction
     assert body["releaseNotes"] == [{"language": "en-US", "text": "First internal build."}]
+    assert "countryTargeting" not in body           # all_countries defaults off
+
+
+def test_all_countries_targets_the_release_at_every_country(spec):
+    r = spec.track.release.model_copy(update={"all_countries": True})
+    assert release_to_body(r)["countryTargeting"] == {"includeRestOfWorld": True}
+
+
+def test_a_contact_phone_is_sent_in_the_form_google_stores_it():
+    """Observed live: '+91 9825058754' is read back as '+919825058754'. Sending the
+    spaced form made every re-run diff on contactPhone and re-patch details forever;
+    canonicalizing at both boundaries makes a re-run a real no-op."""
+    from deploy.spec import AppDetails, InputContact, canonical_phone
+
+    assert canonical_phone("+91 9825058754") == "+919825058754"
+    assert canonical_phone(" +1  555 0100 ") == "+15550100"
+    assert canonical_phone("") == ""
+    assert InputContact(email="a@b.co", phone="+91 9825058754").phone == "+919825058754"
+    d = AppDetails(contact_email="a@b.co", contact_phone="+91 9825058754", default_language="en-US")
+    assert details_to_body(d)["contactPhone"] == "+919825058754"
 
 
 @pytest.mark.parametrize("title", [

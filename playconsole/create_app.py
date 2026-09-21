@@ -518,8 +518,13 @@ async def _open_console_tab(cdp: Cdp, cfg: Config) -> dict:
     Raises SessionExpired if the tab lands on the Google login page. Returns the
     attached cdp session + a fresh X-Play-Console-Session-Id (a per-page-load client
     trace id, 8 hex chars, which the server takes as-is)."""
+    # background=True: the tab is created WITHOUT being activated, so it never takes
+    # focus or shows the console loading in front of the operator. It has to stay a
+    # real tab of the signed-in profile (that is where the cookies live), so headless
+    # is not an option — unfocused is.
     target_id = (await cdp.send("Target.createTarget", {
-        "url": f"{_CONSOLE_URL}/u/0/developers/{cfg.developer_id}/app-list"}))["targetId"]
+        "url": f"{_CONSOLE_URL}/u/0/developers/{cfg.developer_id}/app-list",
+        "background": True}))["targetId"]
     try:
         cdp_session = (await cdp.send("Target.attachToTarget",
                                       {"targetId": target_id, "flatten": True}))["sessionId"]

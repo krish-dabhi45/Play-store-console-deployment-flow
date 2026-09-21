@@ -93,6 +93,8 @@ def release_to_body(release: Release) -> dict:
             {"language": locale, "text": text}
             for locale, text in release.release_notes.items()
         ]
+    if release.all_countries:
+        body["countryTargeting"] = {"includeRestOfWorld": True}
     return body
 
 

@@ -42,6 +42,7 @@ class Op:
 @dataclass
 class Plan:
     ops: list[Op] = field(default_factory=list)
+    notes: list[str] = field(default_factory=list)   # operator-facing plan remarks
 
     def has(self, kind: str) -> bool:
         return any(op.kind == kind for op in self.ops)
@@ -68,6 +69,7 @@ def make_plan(cfg: DeployConfig, spec: DeploymentSpec, observed: ObservedState,
               known_image_shas: dict[str, str] | None = None) -> Plan:
     known = known_image_shas or {}
     ops: list[Op] = []
+    notes: list[str] = []
 
     # No read endpoint for Data Safety -> always write-if-provided; runstate
     # prevents a re-POST within a run. Listed first: it executes before the edit.
@@ -97,8 +99,21 @@ def make_plan(cfg: DeployConfig, spec: DeploymentSpec, observed: ObservedState,
                               {"locale": locale, "image_type": image_type, "paths": paths}))
 
     track_name = spec.track.track
+    codes = [str(c) for c in spec.track.release.version_codes]
+    # A track release may only name a bundle Google already holds. Its codes will
+    # exist at commit iff this run uploads a bundle, or they are already on the store.
+    # If neither, there is no releasable bundle: this is a store-listing/details
+    # update (the aab-less path), so the track is left untouched rather than sent a
+    # release that would 404 at commit.
+    codes_will_exist = any(op.kind == "upload_bundle" for op in ops) or all(
+        c in observed.bundle_version_codes for c in codes)
     observed_release = observed.tracks.get(track_name)
-    if release_differs(observed_release, spec.track.release):
+    if not codes_will_exist:
+        notes.append(
+            f"no bundle carries version code(s) {', '.join(codes)} and they are not on "
+            f"the store — deploying details/listing only, not publishing a release on "
+            f"track {track_name!r} (set release.aab_path to also release).")
+    elif release_differs(observed_release, spec.track.release):
         release = spec.track.release
         irreversible = track_name == "production" or (
             release.user_fraction is not None and release.user_fraction < 1
@@ -110,19 +125,21 @@ def make_plan(cfg: DeployConfig, spec: DeploymentSpec, observed: ObservedState,
     if any(op.kind in EDIT_OP_KINDS for op in ops):
         ops.append(Op("commit", "committed", {}, irreversible=track_name == "production"))
 
-    return Plan(ops)
+    return Plan(ops, notes)
 
 
 def unsatisfiable_version_codes(spec, observed, plan: Plan) -> list[str]:
-    """Version codes this release points at that will not exist when it commits.
+    """Version codes a PLANNED release points at that will not exist when it commits.
 
-    A track release may only reference a bundle Google already holds. If the code
-    is not on the store and this plan uploads nothing, the commit is guaranteed to
-    fail with "The following APK version codes could not be found" — which arrives
-    as a 404 and therefore reads like a MISSING APP, sending the operator off to
-    create a second shell. Deciding it from state we already have keeps that wrong
-    turn, and a pointless edit, out of the store entirely."""
-    if plan.has("upload_bundle"):
-        return []          # the upload supplies the code this release names
+    A track release may only reference a bundle Google already holds. make_plan only
+    plans set_track when the codes will exist (an upload in this run, or already on
+    the store), so on a well-formed plan this finds nothing; it stays as a last-line
+    consistency check, so a set_track that somehow slips through unsatisfiable is
+    stopped here — before any edit — rather than at commit, where the failure arrives
+    as a 404 that reads like a MISSING APP and sends the operator off to create a
+    second shell. When no release is planned (the aab-less listing-only path) there is
+    nothing to satisfy, so this stays quiet."""
+    if not plan.has("set_track") or plan.has("upload_bundle"):
+        return []          # no release planned, or the upload supplies the code it names
     return [str(c) for c in spec.track.release.version_codes
             if str(c) not in observed.bundle_version_codes]

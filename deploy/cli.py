@@ -167,6 +167,8 @@ def cmd_plan(a: argparse.Namespace) -> int:
                      RunStateStore(cfg.db_path).known_image_shas(spec.package_name))
     client.delete_edit(svc, spec.package_name, observed.edit_id)  # plan is read-only
 
+    for note in plan.notes:
+        print(f"note: {note}", file=sys.stderr)
     if not plan.edit_ops():
         print("no edit changes — remote details/listing/images/track/bundle already match the spec")
     for op in plan.ops:
@@ -315,19 +317,82 @@ def cmd_harden(a: argparse.Namespace) -> int:
 # --------------------------------------------------------------- the orchestrator
 
 
-def _create_shell(env: str, inp) -> int:
-    """The app-shell stage: `python -m playconsole`, run as a subprocess.
+def _content_args(inp) -> list[str]:
+    """The Play Console App-content flags for `python -m playconsole`, built from the
+    input's human-owned answers (guide §5): privacy policy, ads, category, contact,
+    target audience, data safety, sign-in, financial/health/government, content
+    rating. Only the captured "no/none" side of the four declarations is available,
+    so a True there is left for the operator to set in the console (not guessed).
+    Data safety goes through the deploy CSV when a csv_path is given; otherwise the
+    "no data collected" declaration is sent only when the input records none."""
+    ac = inp.app_content
+    args: list[str] = []
+    if inp.urls.privacy_policy_url:
+        args += ["--privacy-policy", inp.urls.privacy_policy_url]
+    args += ["--ads", "yes" if ac.contains_ads else "no"]
+    if inp.app.category:
+        args += ["--category", inp.app.category]
+    if inp.contact.email:
+        args += ["--contact-email", inp.contact.email]
+        if inp.contact.phone:
+            args += ["--contact-phone", inp.contact.phone]
+        if inp.contact.website:
+            args += ["--website", inp.contact.website]
+    if ac.target_age_bands:
+        args += ["--age-bands", *ac.target_age_bands]
+    # Data safety: "No" (collects/shares no required user data), saved — by default,
+    # like the other declarations. A csv_path carries the real answers instead, and an
+    # explicit collects_user_data: true switches the "No" off (a csv_path is then needed).
+    if not inp.data_safety.csv_path and not ac.collects_user_data:
+        args += ["--no-data-collection"]
+    if not ac.sign_in_required:
+        args += ["--no-sign-in-required"]
+    if not ac.has_financial_features:
+        args += ["--no-financial-features"]
+    if not ac.has_health_features:
+        args += ["--no-health-features"]
+    if not ac.is_government_app:
+        args += ["--not-government"]
+    if ac.rate_content_all_no and inp.contact.email:
+        args += ["--content-rating", inp.contact.email]
+    return args
+
+
+def _create_shell(env: str, inp) -> tuple[int, str]:
+    """The app-shell stage: `python -m playconsole`, run as a subprocess. Returns
+    (exit code, numeric app id) — the id is captured from the tool's stdout so the
+    rest of the flow can address the app's console-only content later.
 
     It is a separate program with its own exit-code contract (0 ready, 3 created
     but not fully set up, 4 refused by the local quota guard) that drives a
     signed-in Chrome, so it is RUN, not imported — importing it would mean
     faking sys.argv and catching its SystemExit, and would couple this runner to
-    its internals. Name/package/language come from the input file, so the shell
-    that gets created is the one the rest of the sequence then targets."""
+    its internals. Name/package/language and every App-content answer come from the
+    input, so the create ALSO fills App content in the same call (guide §5)."""
     argv = [sys.executable, "-m", "playconsole", "--env", env,
             "--package", inp.app.package_name, "--language", inp.app.default_locale]
     if inp.app.name:
         argv.insert(3, inp.app.name)        # positional, before the options
+    argv += _content_args(inp)
+    print(f"$ {' '.join(argv[1:])}", file=sys.stderr)
+    proc = subprocess.run(argv, capture_output=True, text=True)
+    if proc.stderr:
+        sys.stderr.write(proc.stderr)
+    out = (proc.stdout or "").strip()
+    if out:
+        print(out)                          # forward the app id to our stdout, as before
+    app_id = out.splitlines()[-1] if out else ""
+    return proc.returncode, app_id
+
+
+def _push_content(env: str, app_id: str, inp) -> int:
+    """Push App content to an app that ALREADY exists, via `python -m playconsole
+    --app-id`. Same console endpoints and answers as the create path; used when the
+    app was created on an earlier run (its id comes from inp.app.app_id)."""
+    args = _content_args(inp)
+    if not args:
+        return 0
+    argv = [sys.executable, "-m", "playconsole", "--env", env, "--app-id", app_id, *args]
     print(f"$ {' '.join(argv[1:])}", file=sys.stderr)
     return subprocess.run(argv).returncode
 
@@ -367,9 +432,7 @@ def _ensure_app(cfg, env: str, inp) -> int:
     changes nothing, so re-running is free."""
     pkg = inp.app.package_name
     try:
-        if _app_exists(cfg, pkg):
-            print(f"app shell {pkg} already exists", file=sys.stderr)
-            return 0
+        exists = _app_exists(cfg, pkg)
     except Exception as e:
         classified = classify(e)
         if classified.error_class == ErrorClass.AUTH:
@@ -378,8 +441,30 @@ def _ensure_app(cfg, env: str, inp) -> int:
         print(f"error: {e}", file=sys.stderr)
         return 1
 
+    store = RunStateStore(cfg.db_path)
+    if exists:
+        print(f"app shell {pkg} already exists", file=sys.stderr)
+        # App content (privacy policy, ads, ...) lives behind the console endpoints,
+        # which address the app by its numeric console id — the androidpublisher API
+        # never exposes it. The flow remembers the id of every app it creates, so an
+        # existing app converges to the input on every run with no operator input;
+        # app.app_id is only for an app created outside this flow.
+        app_id = inp.app.app_id or store.app_id_for(pkg)
+        if app_id:
+            return _push_content(env, app_id, inp)
+        if _content_args(inp):
+            print(f"note: App content not pushed — {pkg} was not created by this flow, so its "
+                  f"console id is unknown. Set app.app_id in the input to the id from its "
+                  f"console URL (.../app/<id>/…) once; the flow then fills privacy policy, "
+                  f"ads, category, data safety and the rest on it.", file=sys.stderr)
+        return 0
+
     print(f"app shell {pkg} not found — creating it", file=sys.stderr)
-    code = _create_shell(env, inp)
+    code, app_id = _create_shell(env, inp)    # create ALSO fills App content in one call
+    if app_id:
+        # Remembered BEFORE the exit-code check: exit 3 means the app EXISTS but its
+        # content did not finish, and the next run must be able to reach it.
+        store.remember_app_id(pkg, app_id)
     if code != 0:
         return code
     # A shell that now exists but the service account still cannot see is the one

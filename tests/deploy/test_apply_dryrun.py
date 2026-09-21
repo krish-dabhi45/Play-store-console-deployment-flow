@@ -590,15 +590,21 @@ def test_a_conflict_at_commit_does_not_ask_for_review_twice(run):
 
 # ------------------------------------------- release naming a bundle nobody has (2a)
 
-def test_a_bundleless_release_on_a_fresh_app_halts_before_any_store_write(cfg, tmp_path, monkeypatch):
-    """version_codes point at a bundle the store lacks and this spec uploads none:
-    Google answers 404 (reads like a missing app), so it is decided locally first.
-    Calls deploy() directly — the `run` fixture force-adds an aab, which would make
-    the plan upload a bundle and satisfy the very code this asserts on."""
+def test_a_bundleless_release_on_a_fresh_app_skips_the_release_and_deploys_the_rest(
+        cfg, tmp_path, monkeypatch):
+    """No aab, and the version codes are not on the store: there is no releasable
+    bundle, so this is a store-listing/details update. The run deploys details and
+    listing (and Data Safety) and leaves the track alone — it does NOT send a release
+    that would 404 at commit, and it does NOT halt. Calls deploy() directly: the `run`
+    fixture force-adds an aab, which would upload a bundle and make this a real
+    release."""
     svc = FakeSvc(_fresh_app())               # fresh app: no bundles on the store
     monkeypatch.setattr(apply, "make_client", lambda _: svc)
     store = RunStateStore(str(tmp_path / "runs.db"))
     spec = make_spec()                        # version_codes [42], aab_path None
-    with pytest.raises(PreconditionError, match="version code"):
-        deploy(cfg, spec, store=store, confirm=lambda _: "y")
-    assert "edits.tracks.update" not in svc.paths() and "edits.commit" not in svc.paths()
+    result = deploy(cfg, spec, store=store, confirm=lambda _: "y")
+    assert result["status"] == "committed"            # details/listing were published
+    p = svc.paths()
+    assert "edits.bundles.upload" not in p            # nothing to upload
+    assert "edits.tracks.update" not in p             # the release was skipped, not sent
+    assert "edits.commit" in p                        # but the listing/details did commit

@@ -63,16 +63,19 @@ def test_image_order_change_is_a_change(cfg, tmp_path):
 
 
 def test_release_diff_compares_status_and_notes(cfg, spec):
-    observed = _observed(spec)
+    # code 42 is already on the store, so the release is satisfiable without an
+    # upload: a diff in notes/status plans set_track (a promote-an-existing-code run).
+    observed = _observed(spec, bundles={"42"})
     assert make_plan(cfg, make_spec(release_notes={}), observed).has("set_track")
     assert make_plan(cfg, make_spec(status="draft"), observed).has("set_track")
 
 
 def test_production_and_staged_rollout_are_irreversible(cfg):
-    prod = make_plan(cfg, make_spec(track="production"), _observed())
+    prod = make_plan(cfg, make_spec(track="production"), _observed(bundles={"42"}))
     assert {op.kind for op in prod.irreversible_ops()} == {"set_track", "commit"}
 
-    staged = make_plan(cfg, make_spec(status="inProgress", user_fraction=0.1), _observed())
+    staged = make_plan(cfg, make_spec(status="inProgress", user_fraction=0.1),
+                       _observed(bundles={"42"}))
     assert [op.kind for op in staged.irreversible_ops()] == ["set_track"]
 
 

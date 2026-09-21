@@ -1,0 +1,64 @@
+{
+  "app": {
+    "package_name": "com.paperknife.pdf",
+    "name": "Paperknife",
+    "default_locale": "en-US",
+    "locales": ["de-DE"],
+    "category": "TOOLS"
+  },
+  "concept": {
+    "pitch": "Page surgery for PDF files. A document opens as a grid of page thumbnails that can be dragged into a new order, rotated in ninety degree steps, or selected and deleted. Pages are extracted by typing a range such as 1-4, 9, 12-end, and several files are merged by dragging them into the order you want, with a choice of starting each on a right-hand page for double-sided printing. A long document splits at every level-one bookmark, every N pages, or at pages you mark by hand, and the pieces take their names from the bookmark text. Compression rewrites the embedded images at 300, 150 or 96 dpi and reports the size before and after, so a 40 MB scan can be checked before it is kept. Page numbers, a fixed header or a diagonal watermark can be stamped on a chosen range, with the position and the font size set by you. Files are opened from and written back to the device; nothing is uploaded. Free for files up to 20 pages; a one-time purchase removes the page limit and adds batch processing of a whole folder.",
+    "features": [
+      "Reorder, rotate and delete pages from a thumbnail grid",
+      "Extract by page range, merge with right-hand-page starts",
+      "Split at bookmarks, every N pages, or at marked pages",
+      "Recompress embedded images at 300, 150 or 96 dpi with a before and after size"
+    ],
+    "audience": "anyone fixing up scans, statements and printed forms",
+    "tone": "plain, direct",
+    "changelog": [
+      "Split at every level-one bookmark, naming each piece from the bookmark text",
+      "Right-hand-page starts when merging for double-sided printing",
+      "Compression now reports the size before and after in the same screen",
+      "German translation",
+      "Fixed rotation being dropped on pages that already carried a rotation flag"
+    ]
+  },
+  "contact": {
+    "email": "support@paperknife.tools",
+    "website": "https://paperknife.tools/support",
+    "phone": ""
+  },
+  "urls": {
+    "privacy_policy_url": "https://paperknife.tools/privacy"
+  },
+  "release": {
+    "track": "beta",
+    "aab_path": null,
+    "version_codes": [38],
+    "status": "completed"
+  },
+  "data_safety": {
+    "collected": [
+      {
+        "data_type": "Files and docs",
+        "collected": false,
+        "shared": false,
+        "purpose": ["App functionality"],
+        "optional": false
+      },
+      {
+        "data_type": "Crash logs",
+        "collected": true,
+        "shared": false,
+        "purpose": ["App functionality"],
+        "optional": true
+      }
+    ]
+  },
+  "media": {
+    "phoneScreenshots": [],
+    "icon": null,
+    "featureGraphic": null
+  }
+}

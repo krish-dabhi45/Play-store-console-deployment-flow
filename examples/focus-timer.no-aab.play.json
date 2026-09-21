@@ -1,7 +1,8 @@
 {
   "app": {
-    "package_name": "com.example.focustimer",
+    "package_name": "com.focustimer.prep.app",
     "name": "Focus Timer",
+    "app_id": "",
     "default_locale": "en-US",
     "locales": [],
     "category": "PRODUCTIVITY"
@@ -16,7 +17,7 @@
   "contact": {
     "email": "support@focustimer.com",
     "website": "https://www.focustimer.com/focus-timer/support",
-    "phone": ""
+    "phone": "+919510456987"
   },
   "urls": {
     "privacy_policy_url": "https://www.focustimer.com/focus-timer/privacy"
@@ -27,10 +28,21 @@
     "version_codes": [
       1
     ],
-    "status": "draft"
+    "status": "draft",
+    "all_countries": true
   },
   "data_safety": {
     "collected": []
+  },
+  "app_content": {
+    "contains_ads": true,
+    "target_age_bands": ["13_15", "16_17", "18_PLUS"],
+    "sign_in_required": false,
+    "has_financial_features": false,
+    "has_health_features": false,
+    "is_government_app": false,
+    "collects_user_data": false,
+    "rate_content_all_no": true
   },
   "media": {
     "phoneScreenshots": [],

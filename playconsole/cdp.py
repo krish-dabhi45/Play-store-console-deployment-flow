@@ -105,7 +105,18 @@ def _relay_state() -> dict | None:
 
 
 def relay_ws_url(cfg: Config) -> str | None:
-    """The running relay's WebSocket URL, or None if no relay is up."""
+    """The running relay's WebSocket URL, or None if no relay is up.
+
+    Checks the PORT first, not the state file: the relay advertises its own token
+    in /json/version, so a relay that is up is reusable even when its state file was
+    deleted while the process kept running (e.g. secrets/ was wiped between runs).
+    Without this, ensure_relay would see no state, spawn a SECOND relay, and that
+    one dies binding the port the orphan still holds ('address already in use').
+    The state file stays a fast-path fallback."""
+    info = json_version("127.0.0.1", cfg.relay_port)
+    advertised = (info or {}).get("webSocketDebuggerUrl", "")
+    if advertised.startswith(f"ws://127.0.0.1:{cfg.relay_port}/devtools/browser/"):
+        return advertised
     st = _relay_state()
     if st and st.get("port") == cfg.relay_port and json_version("127.0.0.1", cfg.relay_port):
         return f"ws://127.0.0.1:{cfg.relay_port}/devtools/browser/{st['token']}"
