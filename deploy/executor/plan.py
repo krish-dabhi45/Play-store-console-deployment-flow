@@ -60,6 +60,8 @@ def release_differs(observed: Release | None, desired: Release) -> bool:
     return (
         [str(v) for v in observed.version_codes] != [str(v) for v in desired.version_codes]
         or observed.status != desired.status
+        # a desired name of "" means "let Google name it", so it never counts as a diff
+        or (desired.name and observed.name != desired.name)
         or observed.user_fraction != desired.user_fraction
         or observed.release_notes != desired.release_notes
     )
@@ -123,7 +125,13 @@ def make_plan(cfg: DeployConfig, spec: DeploymentSpec, observed: ObservedState,
                        irreversible=irreversible))
 
     if any(op.kind in EDIT_OP_KINDS for op in ops):
-        ops.append(Op("commit", "committed", {}, irreversible=track_name == "production"))
+        # The commit is irreversible only when it PUBLISHES a release to production —
+        # a listing/details/images-only commit is a reversible store edit even on
+        # production, so it must not carry the release-grade gate or the "IRREVERSIBLE"
+        # label. (The production release itself is gated via its own set_track op.)
+        publishes_release = any(op.kind == "set_track" for op in ops)
+        ops.append(Op("commit", "committed", {},
+                       irreversible=publishes_release and track_name == "production"))
 
     return Plan(ops, notes)
 

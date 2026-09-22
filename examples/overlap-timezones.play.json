@@ -3,7 +3,10 @@
     "package_name": "com.overlap.timezones",
     "name": "Overlap",
     "default_locale": "en-US",
-    "locales": ["es-ES", "pt-BR"],
+    "locales": [
+      "es-ES",
+      "pt-BR"
+    ],
     "category": "PRODUCTIVITY"
   },
   "concept": {
@@ -35,31 +38,30 @@
   "release": {
     "track": "production",
     "aab_path": null,
-    "version_codes": [96],
+    "version_codes": [
+      96
+    ],
     "status": "inProgress",
     "user_fraction": 0.1
   },
   "data_safety": {
     "collected": [
       {
-        "data_type": "Email address",
-        "collected": true,
-        "shared": false,
-        "purpose": ["Account management"],
-        "optional": true
-      },
-      {
         "data_type": "Calendar events",
         "collected": false,
         "shared": false,
-        "purpose": ["App functionality"],
+        "purpose": [
+          "App functionality"
+        ],
         "optional": true
       },
       {
         "data_type": "Crash logs",
         "collected": true,
         "shared": false,
-        "purpose": ["App functionality"],
+        "purpose": [
+          "App functionality"
+        ],
         "optional": false
       }
     ]

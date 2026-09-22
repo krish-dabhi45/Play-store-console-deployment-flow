@@ -51,8 +51,11 @@ def review_gate(plan: Plan, spec: DeploymentSpec, require_approval: bool, confir
           "to your Play Console app:", file=sys.stderr)
     print(f"  package : {spec.package_name}", file=sys.stderr)
     if plan.has("set_track"):
-        print(f"  release : {spec.track.track} ({r.status})  version code(s) {r.version_codes}",
-              file=sys.stderr)
+        named = f" \"{r.name}\"" if r.name else ""
+        print(f"  release :{named} on {spec.track.track} ({r.status})  version code(s) "
+              f"{r.version_codes}", file=sys.stderr)
+        for locale, text in r.release_notes.items():
+            print(f"    notes [{locale}]: {text[:100]}", file=sys.stderr)
     else:
         print("  release : none — store listing & details only (no bundle uploaded, "
               "nothing goes to a track)", file=sys.stderr)

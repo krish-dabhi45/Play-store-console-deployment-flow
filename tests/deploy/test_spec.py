@@ -123,9 +123,35 @@ def test_api_bodies_use_discovery_field_names(spec):
     assert "countryTargeting" not in body           # all_countries defaults off
 
 
-def test_all_countries_targets_the_release_at_every_country(spec):
-    r = spec.track.release.model_copy(update={"all_countries": True})
-    assert release_to_body(r)["countryTargeting"] == {"includeRestOfWorld": True}
+def test_all_countries_only_targets_on_a_staged_rollout(spec):
+    """Google accepts countryTargeting ONLY on a staged release (inProgress/halted) and
+    rejects it on draft/completed ("Country targeting is only supported for staged
+    releases" — observed live). So all_countries emits the field on a staged rollout
+    and is a silent no-op (every country is the default) otherwise."""
+    r = spec.track.release
+    assert r.status == "completed"
+    assert "countryTargeting" not in release_to_body(r.model_copy(update={"all_countries": True}))
+    staged = r.model_copy(update={"all_countries": True, "status": "inProgress", "user_fraction": 0.1})
+    assert release_to_body(staged)["countryTargeting"] == {"includeRestOfWorld": True}
+    completed = r.model_copy(update={"all_countries": True, "status": "completed"})
+    assert "countryTargeting" not in release_to_body(completed)
+
+
+def test_a_release_name_is_sent_when_given_and_omitted_when_blank(spec):
+    """The track release's name: sent as `name` when set (what shows on the internal
+    track), omitted when "" so Google auto-names it '<versionName> (<code>)'."""
+    assert "name" not in release_to_body(spec.track.release)              # default ""
+    named = spec.track.release.model_copy(update={"name": "Internal 1 - first build"})
+    assert release_to_body(named)["name"] == "Internal 1 - first build"
+
+
+def test_a_release_name_change_re_plans_but_a_blank_name_never_does():
+    from deploy.executor.plan import release_differs
+    from deploy.spec import Release
+    base = Release(version_codes=[1], status="draft", name="v1")
+    assert release_differs(base, Release(version_codes=[1], status="draft", name="v2")) is True
+    # desired "" means "let Google name it": it must not diff against a named observed
+    assert release_differs(base, Release(version_codes=[1], status="draft", name="")) is False
 
 
 def test_a_contact_phone_is_sent_in_the_form_google_stores_it():

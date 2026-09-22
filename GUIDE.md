@@ -314,6 +314,27 @@ that one page in the console. If `data_safety.collected` lists data but no `csv_
 is given, Data safety is left unset (Google blocks review until it is complete) — see
 §5.2 Data safety.
 
+#### 5.2b Store listing graphics
+
+The Store listing's visual assets go through the **deploy** stage (androidpublisher
+`edits.images`), from the `media` block — keyed by package, so no `app.app_id` is
+needed. Each section is set as an exact, ordered list (delete-all then upload), and a
+re-run that matches uploads nothing (the stored sha256 is remembered). They are
+planned and shown in the console's own order:
+
+| Console section | `media` field | Requirement | Count |
+|---|---|---|---|
+| Common visual assets — app icon | `icon` | **512×512**, 32-bit PNG with alpha, ≤ 1 MB | 1 |
+| Common visual assets — feature graphic | `featureGraphic` | **1024×500**, PNG or JPEG | 1 |
+| Phone screenshots | `phoneScreenshots` | 320–3840 px per side, PNG (24-bit, no alpha) or JPEG | up to 8 |
+| Tablet — 7-inch | `sevenInchScreenshots` | 1080–7680 px per side | up to 8 |
+| Tablet — 10-inch | `tenInchScreenshots` | 1080–7680 px per side | up to 8 |
+
+Every file is checked locally (format, dimensions, colour, size, count) before the
+run spends anything; a bad file is named at input validation. Google marks the Store
+listing complete only once the icon, the feature graphic and **≥ 2 phone
+screenshots** are set — supply at least those to finish the listing.
+
 #### With or without an `.aab`
 
 - **`aab_path: null`** (as in `examples/focus-timer.no-aab.play.json`) — deploys the
@@ -403,7 +424,13 @@ LLM turns into the listing. Real, runnable examples ship in `examples/`
     "collects_user_data": false,              // default: Data safety answered "No" and saved
     "rate_content_all_no": true               // all-"No" IARC rating; false = rate it in the console
   },
-  "media": { "phoneScreenshots": [], "icon": null, "featureGraphic": null }
+  "media": {                                  // Store listing graphics (§5.2b), by console section
+    "icon": null,                             // Common visual assets: 512x512 32-bit PNG (alpha)
+    "featureGraphic": null,                   //   and 1024x500 PNG/JPEG
+    "phoneScreenshots": [],                   // Phone: 320-3840 px per side, up to 8
+    "sevenInchScreenshots": [],               // Tablet 7": 1080-7680 px per side, up to 8
+    "tenInchScreenshots": []                  // Tablet 10": 1080-7680 px per side, up to 8
+  }
 }
 ```
 

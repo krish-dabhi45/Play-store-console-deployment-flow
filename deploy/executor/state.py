@@ -44,7 +44,8 @@ def _release_from_track_body(track_body: dict | None) -> Release | None:
     r = releases[0]
     try:
         return Release(version_codes=[int(v) for v in r.get("versionCodes", [])],
-                       status=r.get("status", "draft"), user_fraction=r.get("userFraction"),
+                       status=r.get("status", "draft"), name=r.get("name", ""),
+                       user_fraction=r.get("userFraction"),
                        release_notes={n["language"]: n["text"] for n in r.get("releaseNotes", [])})
     except ValidationError:
         return None

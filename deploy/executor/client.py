@@ -86,6 +86,8 @@ def release_to_body(release: Release) -> dict:
         "versionCodes": [str(v) for v in release.version_codes],
         "status": release.status,
     }
+    if release.name:
+        body["name"] = release.name
     if release.user_fraction is not None:
         body["userFraction"] = release.user_fraction
     if release.release_notes:
@@ -93,7 +95,11 @@ def release_to_body(release: Release) -> dict:
             {"language": locale, "text": text}
             for locale, text in release.release_notes.items()
         ]
-    if release.all_countries:
+    # countryTargeting is accepted ONLY on a staged rollout (inProgress/halted) —
+    # Google rejects it on a draft or completed release with "Country targeting is
+    # only supported for staged releases." For those, every country is the implicit
+    # default, so the field is omitted; all_countries then only shapes a staged rollout.
+    if release.all_countries and release.status in ("inProgress", "halted"):
         body["countryTargeting"] = {"includeRestOfWorld": True}
     return body
 

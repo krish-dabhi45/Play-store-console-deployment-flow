@@ -1,10 +1,12 @@
 import hashlib
 
+from deploy.aggregator import aggregate
 from deploy.executor.client import details_to_body
 from deploy.executor.plan import make_plan
 from deploy.executor.state import ObservedState
+from deploy.spec import PlayInput
 
-from .conftest import make_spec, real_aab
+from .conftest import make_spec, real_aab, real_icon, real_feature_graphic, real_png, real_screenshot
 
 
 def _observed(spec=None, bundles=(), images=None):
@@ -31,6 +33,38 @@ def test_fresh_app_plans_every_op_in_fixed_order(cfg, tmp_path):
         "data_safety", "upload_bundle", "set_details", "set_listing:en-US",
         "set_images:en-US:phoneScreenshots", "set_track:internal", "committed"]
     assert not plan.irreversible_ops()   # internal, full rollout => gate auto-passes
+
+
+def test_all_five_store_listing_asset_sections_deploy_in_console_order(cfg, tmp_path):
+    """Every Store listing visual-asset section — Common visual assets (app icon,
+    feature graphic), Phone screenshots, Tablet 7-inch and 10-inch — flows input ->
+    aggregator -> plan as its own set_images op, in the order the console lays them
+    out. Real image bytes, real validators; nothing here is phone-screenshots-only."""
+    media = {
+        "icon": real_icon(tmp_path / "icon.png"),
+        "featureGraphic": real_feature_graphic(tmp_path / "feature.png"),
+        "phoneScreenshots": [real_screenshot(tmp_path / "p1.png"), real_screenshot(tmp_path / "p2.png")],
+        "sevenInchScreenshots": [real_png(tmp_path / "t7.png", 1200, 1920)],
+        "tenInchScreenshots": [real_png(tmp_path / "t10.png", 1600, 2560)],
+    }
+    raw = {
+        "app": {"package_name": "com.acme.habits", "name": "Habits", "default_locale": "en-US"},
+        "concept": {"pitch": "A habit tracker."}, "contact": {"email": "d@a.com"},
+        "release": {"version_codes": [1]}, "media": media,
+    }
+    inp = PlayInput.model_validate(raw)
+    prose = {"en-US": {"title": "Habits", "shortDescription": "Track habits daily.",
+                       "description": "A private offline habit tracker. " * 12, "whatsNew": ""}}
+    spec = aggregate(inp, prose)
+
+    image_ops = [op.key for op in make_plan(cfg, spec, _observed()).ops if op.kind == "set_images"]
+    assert image_ops == [
+        "set_images:en-US:icon",                 # Common visual assets
+        "set_images:en-US:featureGraphic",
+        "set_images:en-US:phoneScreenshots",     # Phone
+        "set_images:en-US:sevenInchScreenshots", # Tablet 7"
+        "set_images:en-US:tenInchScreenshots",   # Tablet 10"
+    ]
 
 
 def test_matching_remote_has_no_edit_ops(cfg, tmp_path):
@@ -77,6 +111,17 @@ def test_production_and_staged_rollout_are_irreversible(cfg):
     staged = make_plan(cfg, make_spec(status="inProgress", user_fraction=0.1),
                        _observed(bundles={"42"}))
     assert [op.kind for op in staged.irreversible_ops()] == ["set_track"]
+
+
+def test_a_listing_only_production_commit_is_reversible_not_irreversible(cfg):
+    """A store-listing change on production publishes NO release (no bundle), so its
+    commit is a reversible edit — it must not be flagged IRREVERSIBLE or carry the
+    release-grade gate. Only a commit that publishes a release to production does."""
+    # production, no aab, code not on store -> set_track is skipped, only set_listing commits
+    plan = make_plan(cfg, make_spec(track="production", title="New title"), _observed())
+    assert not plan.has("set_track")
+    assert plan.has("commit")
+    assert plan.irreversible_ops() == []          # nothing irreversible: pure listing edit
 
 
 def test_plan_cli_reports_a_credential_auth_failure_instead_of_a_traceback(

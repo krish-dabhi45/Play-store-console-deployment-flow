@@ -51,6 +51,7 @@ class Release(BaseModel):
 
     version_codes: list[int] = Field(min_length=1)
     status: ReleaseStatus
+    name: str = ""                # the release name shown on the track; "" -> Google auto-names it
     user_fraction: float | None = None
     release_notes: dict[str, str] = Field(default_factory=dict)  # locale -> text
     all_countries: bool = False   # True -> countryTargeting.includeRestOfWorld (every country)
@@ -237,6 +238,7 @@ class InputRelease(_In):
     track: Track = "internal"
     aab_path: str | None = None
     version_codes: list[int] = Field(min_length=1)
+    name: str = ""                # release name on the track; "" -> Google auto-names it "<versionName> (<code>)"
     # A never-published ("draft") app accepts only status "draft" releases until its
     # first publish from the Console. [VERIFY on the first real run.]
     status: ReleaseStatus = "completed"
@@ -274,12 +276,19 @@ class InputMedia(_In):
     featureGraphic: str | None = None
 
     def by_type(self) -> dict[str, list[str]]:
-        out = {k: v for k, v in (("phoneScreenshots", self.phoneScreenshots),
-                                 ("sevenInchScreenshots", self.sevenInchScreenshots),
-                                 ("tenInchScreenshots", self.tenInchScreenshots)) if v}
-        for k in ("icon", "featureGraphic"):
+        """Present as the Play Console's Store listing lays the sections out, in order:
+        Common visual assets (app icon, feature graphic), then Phone screenshots, then
+        Tablet screenshots (7-inch, 10-inch). Empty slots are omitted, so the plan and
+        the READY-TO-PUBLISH summary read top-to-bottom the way the console does."""
+        out: dict[str, list[str]] = {}
+        for k in ("icon", "featureGraphic"):          # Common visual assets
             if getattr(self, k):
                 out[k] = [getattr(self, k)]
+        for k, v in (("phoneScreenshots", self.phoneScreenshots),          # Phone
+                     ("sevenInchScreenshots", self.sevenInchScreenshots),  # Tablet 7"
+                     ("tenInchScreenshots", self.tenInchScreenshots)):     # Tablet 10"
+            if v:
+                out[k] = v
         return out
 
 

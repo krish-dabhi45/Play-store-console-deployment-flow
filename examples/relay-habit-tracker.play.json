@@ -1,6 +1,7 @@
 {
   "app": {
     "package_name": "bz.relay.app",
+    "app_id": "4974934655398323969",
     "default_locale": "en-US",
     "locales": [],
     "category": "LIFESTYLE"

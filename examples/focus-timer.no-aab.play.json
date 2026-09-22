@@ -45,8 +45,10 @@
     "rate_content_all_no": true
   },
   "media": {
-    "phoneScreenshots": [],
     "icon": null,
-    "featureGraphic": null
+    "featureGraphic": null,
+    "phoneScreenshots": [],
+    "sevenInchScreenshots": [],
+    "tenInchScreenshots": []
   }
 }

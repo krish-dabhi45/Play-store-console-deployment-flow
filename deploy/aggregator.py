@@ -49,8 +49,8 @@ def aggregate(inp: PlayInput, prose: dict[str, dict]) -> DeploymentSpec:
                                full_description=p["description"]) for loc, p in prose.items()},
         images={inp.app.default_locale: media} if media else {},
         track=TrackSpec(track=r.track, release=Release(
-            version_codes=r.version_codes, status=r.status, user_fraction=r.user_fraction,
-            all_countries=r.all_countries,
+            version_codes=r.version_codes, status=r.status, name=r.name,
+            user_fraction=r.user_fraction, all_countries=r.all_countries,
             release_notes={loc: p["whatsNew"] for loc, p in prose.items() if p["whatsNew"]})),
         data_safety=data_safety,
     )
