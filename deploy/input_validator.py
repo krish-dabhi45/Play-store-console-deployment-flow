@@ -86,43 +86,100 @@ def data_safety_gap(inp: PlayInput) -> str | None:
     return None
 
 
-def validate_input(raw: dict, cfg: DeployConfig) -> PlayInput:
-    try:
-        inp = PlayInput.model_validate(raw)
-    except PydanticError as e:
-        raise InputBlocked([
-            Finding(".".join(str(p) for p in err["loc"]) or "input", "schema", err["msg"])
-            for err in e.errors()]) from None
+_STATUSES = ("draft", "inProgress", "halted", "completed")
+_IMAGE_ORDER = ("icon", "featureGraphic", "phoneScreenshots", "sevenInchScreenshots",
+                "tenInchScreenshots")
+
+
+def _value_findings(raw: dict, cfg: DeployConfig, skip: set[str]) -> list[Finding]:
+    """Every check that needs only the raw values, not a schema-valid model: track pin,
+    rollout rule, bundle, Data Safety CSV, and each image. It runs even when the schema
+    fails, so ONE validation reports every problem instead of the schema errors first
+    and the rest only after those are fixed. A field the schema already flagged (in
+    `skip`) is not checked again, so nothing is reported twice."""
+    def sect(name: str) -> dict:
+        v = raw.get(name)
+        return v if isinstance(v, dict) else {}
+
+    def ok(field: str) -> bool:
+        return not any(field == s or field.startswith(s + ".") or s.startswith(field + ".")
+                       for s in skip)
 
     findings: list[Finding] = []
-    r = inp.release
-    if cfg.target_track and r.track != cfg.target_track:
+    rel = sect("release")
+    track = rel.get("track", "internal")
+    if ok("release.track") and cfg.target_track and track != cfg.target_track:
         findings.append(Finding("release.track", "spec.track_mismatch",
-                                f"input targets track {r.track!r} but PLAY_TARGET_TRACK "
+                                f"input targets track {track!r} but PLAY_TARGET_TRACK "
                                 f"pins {cfg.target_track!r}"))
-    try:
-        Release(version_codes=r.version_codes, status=r.status, user_fraction=r.user_fraction)
-    except PydanticError as e:
-        findings += [Finding("release.user_fraction", "release.rollout",
-                             err["msg"].removeprefix("Value error, ")) for err in e.errors()]
-    if r.aab_path:
-        findings += bundle_findings(r.aab_path)
-    if inp.data_safety.csv_path:
-        findings += data_safety_findings(inp.data_safety.csv_path, inp.data_safety.answers)
-    elif inp.data_safety.answers:
+    status = rel.get("status", "completed")
+    if ok("release.user_fraction") and ok("release.status") and status in _STATUSES:
+        try:
+            Release(version_codes=[1], status=status, user_fraction=rel.get("user_fraction"))
+        except PydanticError as e:
+            findings += [Finding("release.user_fraction", "release.rollout",
+                                 err["msg"].removeprefix("Value error, ")) for err in e.errors()]
+    aab = rel.get("aab_path")
+    if isinstance(aab, str) and aab and ok("release.aab_path"):
+        findings += bundle_findings(aab)
+    ds = sect("data_safety")
+    csv_path, answers = ds.get("csv_path"), ds.get("answers")
+    if isinstance(csv_path, str) and csv_path:
+        if ok("data_safety.csv_path") and ok("data_safety.answers"):
+            findings += data_safety_findings(csv_path, answers if isinstance(answers, dict) else None)
+    elif answers and ok("data_safety.answers"):
         findings.append(Finding("data_safety.answers", "answers.no_template",
                                 "data_safety.answers were given but data_safety.csv_path is not "
                                 "set — export the Data Safety CSV from Play Console and point "
                                 "csv_path at it; the answers fill that template"))
-    gap = data_safety_gap(inp)
-    if gap:
-        print(f"note: {gap}", file=sys.stderr)   # a warning, not a block: listing-only runs stay legal
-    for image_type, paths in inp.media.by_type().items():
+    media = sect("media")
+    for image_type in _IMAGE_ORDER:
+        if not ok(f"media.{image_type}"):
+            continue
+        v = media.get(image_type)
+        paths = [v] if isinstance(v, str) else (v if isinstance(v, list) else [])
+        paths = [x for x in paths if isinstance(x, str) and x]
         if len(paths) > IMAGE_MAX[image_type]:
             findings.append(Finding(f"media.{image_type}", "image.count",
                                     f"{len(paths)} files > max {IMAGE_MAX[image_type]}"))
-        for p in paths:
-            findings += image_findings(image_type, p)
+        for x in paths:
+            findings += image_findings(image_type, x)
+    return findings
+
+
+# What a pattern mismatch MEANS, per field — Pydantic's own text is the raw regex,
+# which tells an operator nothing about what to type.
+_PATTERN_HELP = {
+    "app.package_name": "must look like com.company.app — two or more dot-separated parts, "
+                        "each starting with a letter, using only letters, digits and _",
+    "contact.email": "must be an email address, e.g. support@company.com",
+    "app.app_id": "must be digits only — the number in the app's console URL (…/app/<id>/)",
+}
+
+
+def _readable(err: dict) -> str:
+    field = ".".join(str(p) for p in err["loc"])
+    if err.get("type") == "string_pattern_mismatch":
+        return _PATTERN_HELP.get(field, "has an invalid format")
+    if err.get("type") == "missing" or (
+            err.get("type") == "string_too_short" and (err.get("ctx") or {}).get("min_length") == 1):
+        return "is required"           # an empty form field arrives as "", not absent
+    return err["msg"]
+
+
+def validate_input(raw: dict, cfg: DeployConfig) -> PlayInput:
+    raw_dict = raw if isinstance(raw, dict) else {}
+    try:
+        inp = PlayInput.model_validate(raw)
+    except PydanticError as e:
+        schema = [Finding(".".join(str(p) for p in err["loc"]) or "input", "schema", _readable(err))
+                  for err in e.errors()]
+        raise InputBlocked(schema + _value_findings(raw_dict, cfg, {f.field for f in schema})) from None
+
+    findings = _value_findings(raw_dict, cfg, set())
+    gap = data_safety_gap(inp)
+    if gap:
+        print(f"note: {gap}", file=sys.stderr)   # a warning, not a block: listing-only runs stay legal
     if findings:
         raise InputBlocked(findings)
     return inp

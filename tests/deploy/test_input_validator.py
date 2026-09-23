@@ -241,3 +241,40 @@ def test_the_data_safety_note_goes_away_once_a_csv_is_given(raw, tmp_path, capsy
     raw["data_safety"]["csv_path"] = csv_file(tmp_path, f"{HEADER}\n{ROW}\n")
     validate_input(raw, DeployConfig())
     assert "LEFT UNSET" not in capsys.readouterr().err
+
+
+def test_schema_errors_and_value_errors_are_reported_in_one_pass(raw, tmp_path):
+    """One Validate must report EVERY problem. A schema error (bad package, bad email)
+    used to raise before the rollout / bundle / image checks ran, so the operator fixed
+    two errors, validated again, and only then saw the next ones."""
+    raw["app"]["package_name"] = "not a package"
+    raw["contact"]["email"] = "no-at-sign"
+    raw["release"]["status"] = "draft"
+    raw["release"]["user_fraction"] = 0.5            # fraction on a draft: rollout rule
+    raw["media"]["phoneScreenshots"] = [str(tmp_path / "missing.png")]
+    got = blocked(raw)
+    assert got["schema"] in ("app.package_name", "contact.email")
+    assert {"release.rollout", "image.missing"} <= set(got)
+    with pytest.raises(InputBlocked) as e:
+        validate_input(raw, DeployConfig())
+    fields = [f.field for f in e.value.findings]
+    assert {"app.package_name", "contact.email", "release.user_fraction",
+            "media.phoneScreenshots"} <= set(fields)
+    assert len(fields) == len(set((f.field, f.code) for f in e.value.findings))   # no duplicates
+
+
+def test_pattern_errors_are_explained_not_shown_as_regex(raw):
+    raw["app"]["package_name"] = "not a package"
+    raw["contact"]["email"] = "no-at-sign"
+    del raw["concept"]["pitch"]
+    with pytest.raises(InputBlocked) as e:
+        validate_input(raw, DeployConfig())
+    msgs = {f.field: f.message for f in e.value.findings}
+    assert msgs["app.package_name"].startswith("must look like com.company.app")
+    assert msgs["contact.email"].startswith("must be an email address")
+    assert msgs["concept.pitch"] == "is required"
+    assert not any("^" in m or "pattern" in m for m in msgs.values())   # no raw regex leaks
+    raw["concept"]["pitch"] = ""                       # an emptied form field arrives as ""
+    with pytest.raises(InputBlocked) as e:
+        validate_input(raw, DeployConfig())
+    assert {f.field: f.message for f in e.value.findings}["concept.pitch"] == "is required"

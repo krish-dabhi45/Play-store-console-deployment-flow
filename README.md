@@ -283,3 +283,21 @@ declaration. Set them once in Play Console; production publishing is blocked wit
 Exit codes: 0 ok/noop · 2 validation/data halt · 3 auth/not-found · 4 declined · 1 unexpected.
 Tests: `python -m pytest tests/deploy` (offline). Live dry run (never commits):
 `PLAY_LIVE_DRYRUN=1 PLAY_LIVE_SPEC=spec.json python -m pytest tests/deploy/test_apply_dryrun.py`.
+
+## Dashboard (web UI)
+
+The deploy pipeline driven from a browser form instead of a JSON file — same
+`validate_input` and same `python -m deploy run`, no pipeline logic duplicated.
+
+```bash
+python -m deploy.dashboard          # http://127.0.0.1:8770 (stdlib http.server, no framework)
+kill $(lsof -ti tcp:${PLAY_DASHBOARD_PORT:-8770})   # stop it / free the port (Ctrl+C if in the foreground)
+```
+
+Fill the form or Import a `play_input.json`; **Validate** calls `/api/validate`
+(the CLI's front gate) and reports pass or every issue; **Validate & Deploy**
+writes `output/<package>-input.json` and spawns
+`python -m deploy run --input … [--plan-only] [--yes]`, streaming the stage view
+and log. Each section card is white until the validator proves it, green once it
+passes, red where a Validate flagged it. Host/port: `PLAY_DASHBOARD_HOST`,
+`PLAY_DASHBOARD_PORT`.

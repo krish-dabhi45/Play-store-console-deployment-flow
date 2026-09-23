@@ -527,6 +527,14 @@ def cmd_run(a: argparse.Namespace) -> int:
         return _print_blocked(e)
 
     spec_path: Path | None = None
+    from_spec = getattr(a, "from_spec", None)
+    if from_spec:
+        # An already-built spec (its LLM prose reviewed/edited in the dashboard):
+        # manufacture is skipped, and app/plan/deploy run against this spec.
+        spec_path = Path(from_spec)
+        if not spec_path.is_file():
+            print(f"error: --from-spec {from_spec} does not exist", file=sys.stderr)
+            return 2
 
     def stage_app() -> int:
         return _ensure_app(cfg, a.env, inp)
@@ -544,7 +552,9 @@ def cmd_run(a: argparse.Namespace) -> int:
     def stage_deploy() -> int:
         return cmd_deploy(argparse.Namespace(env=a.env, spec=str(spec_path), yes=a.yes))
 
-    stages = [("manufacture", stage_manufacture), ("app", stage_app), ("plan", stage_plan)]
+    stages = [("app", stage_app), ("plan", stage_plan)]
+    if not from_spec:
+        stages.insert(0, ("manufacture", stage_manufacture))   # skipped when a spec is supplied
     if not a.plan_only:
         stages.append(("deploy", stage_deploy))
 
@@ -578,6 +588,9 @@ def build_parser() -> argparse.ArgumentParser:
     r.add_argument("--input", required=True, help="path to play_input.json")
     r.add_argument("--out", help="where to write the manufactured spec "
                                  "(default: output/<package>-<version code>.json)")
+    r.add_argument("--from-spec", dest="from_spec",
+                   help="skip manufacture and use this already-built spec (e.g. one whose "
+                        "LLM prose you edited in the dashboard); app/plan/deploy still run")
     r.add_argument("--plan-only", action="store_true",
                    help="stop after plan — manufacture and diff, never commit")
     r.add_argument("--yes", action="store_true", help="skip the approval gate (non-prod only)")

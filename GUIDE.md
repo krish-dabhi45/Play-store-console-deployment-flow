@@ -451,6 +451,46 @@ Reads the app first and refuses unless `--confirm-package` equals its package
 wrong package is refused with the app's real name and package printed; the right
 one deletes.
 
+### 5.5 Dashboard — fill and deploy from a browser
+
+The same pipeline, driven from a web form instead of an input file.
+
+```bash
+python -m deploy.dashboard          # serves http://127.0.0.1:8770
+```
+
+Standard-library only (`http.server`, no web framework); it starts no browser and
+reimplements no pipeline logic. Host and port override with `PLAY_DASHBOARD_HOST`
+and `PLAY_DASHBOARD_PORT`.
+
+**Stop it / free the port.** In the terminal that runs it, `Ctrl+C`. If it is in
+the background, or the port is stuck ("Address already in use"), kill whatever
+holds it — the command reads the port so it still works after you override
+`PLAY_DASHBOARD_PORT`:
+
+```bash
+kill $(lsof -ti tcp:${PLAY_DASHBOARD_PORT:-8770})      # macOS / Linux; -ti prints just the PID
+# force it if a run is mid-flight:  kill -9 $(lsof -ti tcp:${PLAY_DASHBOARD_PORT:-8770})
+```
+
+- **Fill or import.** Type every field in the form, or paste a `play_input.json` /
+  choose a `.json` file in the Import card and press **Load into Form** (button
+  turns green — "✓ Loaded"). **Load example** fills it from
+  `examples/focus-timer.no-aab.play.json`. **Export as JSON** shows the form as the
+  exact input the pipeline would receive.
+- **Card colours** track each section against the real validator: **white** = empty
+  or not yet proven, **green** = the validator passed it (or it has content and the
+  latest background check found no problem), **red** = a Validate/Deploy flagged it.
+  A card glows in its colour only while the pointer is over it.
+- **Validate** runs the CLI's `validate_input` (`POST /api/validate`) and pops the
+  result — the passing summary, or every issue with its field. Nothing is sent to
+  Google.
+- **Validate & Deploy** validates first; a blocked input never starts a run.
+  Otherwise it writes `output/<package>-input.json` and spawns
+  `python -m deploy run --input … [--plan-only] [--yes]`, streaming the stage view
+  (manufacture → app → plan → deploy) and log below. The **mode** dropdown picks
+  *Full deploy* or *Plan only* (`--plan-only`, never commits); **Stop** ends a run.
+
 ## 6. Rate limit and the quota guard
 
 Google limits `createAppV2` **per account** (`HTTP 429`, `RESOURCE_EXHAUSTED`) — the

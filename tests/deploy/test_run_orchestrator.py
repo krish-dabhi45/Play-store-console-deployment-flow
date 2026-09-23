@@ -77,6 +77,23 @@ def test_plan_only_still_ensures_the_app(stages):
     assert [c[0] for c in stages.calls] == ["manufacture", "app", "plan"]
 
 
+def test_from_spec_skips_manufacture_and_uses_the_given_spec(stages, tmp_path):
+    """The dashboard's generate-then-edit path: a spec whose LLM prose was edited is
+    handed to `run --from-spec`, so manufacture is skipped and app/plan/deploy run
+    against exactly that spec — not a freshly re-manufactured one."""
+    edited = tmp_path / "edited.json"
+    edited.write_text("{}")
+    assert stages("--from-spec", str(edited), "--yes") == 0
+    assert [c[0] for c in stages.calls] == ["app", "plan", "deploy"]     # no manufacture
+    by_stage = {c[0]: c for c in stages.calls}
+    assert by_stage["plan"][1] == str(edited) and by_stage["deploy"][1] == str(edited)
+
+
+def test_from_spec_that_does_not_exist_is_a_clean_error(stages):
+    assert stages("--from-spec", "/no/such/spec.json", "--yes") == 2
+    assert stages.calls == []                                            # nothing ran
+
+
 def test_plan_and_deploy_get_the_path_manufacture_wrote(stages):
     assert stages("--yes") == 0
     by_stage = {c[0]: c for c in stages.calls}
