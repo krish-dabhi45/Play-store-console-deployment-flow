@@ -1,0 +1,85 @@
+{
+  "app": {
+    "package_name": "com.rota.shiftbook",
+    "name": "Rota",
+    "default_locale": "en-US",
+    "locales": ["en-GB"],
+    "category": "PRODUCTIVITY"
+  },
+  "concept": {
+    "pitch": "A shift diary for people who do not work the same week twice. A shift type carries its start and end time, its unpaid break, its hourly rate and any premium, so a night that runs 21:45 to 06:15 is counted across midnight and paid at the night rate without being entered twice. Repeating patterns are set up once as a cycle, such as four on and four off, or two earlies, two lates, two nights and four rest days, and are laid onto the calendar from a start date. The month view colours each day by shift type; the pay view totals hours and pay per week, per month and per tax period, separating basic from overtime once the week passes the threshold you set. Two shifts that overlap, or a gap of less than eleven hours between them, are flagged when they are entered. A timesheet for any date range exports as a CSV or a PDF to send to a manager. Swaps are recorded against the day so the diary shows who the shift was traded with. Free for one job; a subscription adds several jobs, the pay breakdown and the exports.",
+    "features": [
+      "Shift types with unpaid breaks, rates and premiums, counted across midnight",
+      "Repeating cycles such as four on and four off, laid onto the calendar",
+      "Weekly, monthly and tax-period pay totals split into basic and overtime",
+      "Warnings on overlapping shifts and rest gaps under eleven hours"
+    ],
+    "audience": "nurses, drivers, hospitality and anyone on a rotating roster",
+    "tone": "plain, direct",
+    "changelog": [
+      "Tax-period totals alongside the weekly and monthly ones",
+      "Rest-gap warning when two shifts sit less than eleven hours apart",
+      "Shift swaps recorded against the day with the name of who took it",
+      "Timesheet export as PDF as well as CSV",
+      "Fixed night shifts being paid at the day rate when they started before midnight"
+    ]
+  },
+  "contact": {
+    "email": "support@rotashiftbook.com",
+    "website": "https://rotashiftbook.com/support",
+    "phone": "+44 161 496 0207"
+  },
+  "urls": {
+    "privacy_policy_url": "https://rotashiftbook.com/privacy"
+  },
+  "release": {
+    "track": "production",
+    "aab_path": null,
+    "version_codes": [174],
+    "status": "completed"
+  },
+  "data_safety": {
+    "collected": [
+      {
+        "data_type": "Email address",
+        "collected": true,
+        "shared": false,
+        "purpose": ["Account management", "Developer communications"],
+        "optional": false
+      },
+      {
+        "data_type": "User IDs",
+        "collected": true,
+        "shared": false,
+        "purpose": ["Account management", "App functionality"],
+        "optional": false
+      },
+      {
+        "data_type": "Purchase history",
+        "collected": true,
+        "shared": false,
+        "purpose": ["App functionality", "Fraud prevention, security, and compliance"],
+        "optional": false
+      },
+      {
+        "data_type": "App interactions",
+        "collected": true,
+        "shared": false,
+        "purpose": ["Analytics"],
+        "optional": true
+      },
+      {
+        "data_type": "Crash logs",
+        "collected": true,
+        "shared": false,
+        "purpose": ["App functionality"],
+        "optional": false
+      }
+    ]
+  },
+  "media": {
+    "phoneScreenshots": [],
+    "icon": null,
+    "featureGraphic": null
+  }
+}

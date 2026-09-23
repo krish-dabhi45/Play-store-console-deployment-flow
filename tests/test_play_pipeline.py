@@ -1,0 +1,196 @@
+"""The installable command (play_pipeline) and the dashboard server it starts:
+version, update's refusals, the package manifest, and the request guard."""
+import http.client
+import json
+import re
+import socket
+import threading
+from pathlib import Path
+
+import pytest
+
+import play_pipeline
+from play_pipeline import __main__ as cli, settings
+
+ROOT = Path(__file__).parents[1]
+
+
+@pytest.fixture(autouse=True)
+def _clean_env(monkeypatch):
+    for key in settings.keys():
+        monkeypatch.delenv(key, raising=False)
+    monkeypatch.delenv("PLAY_ENV", raising=False)
+
+
+# --------------------------------------------------------------------- CLI
+
+def test_version(capsys):
+    assert re.fullmatch(r"\d+\.\d+\.\d+", play_pipeline.__version__)
+    with pytest.raises(SystemExit) as e:
+        cli.main(["--version"])
+    assert e.value.code == 0
+    assert capsys.readouterr().out.strip() == f"play-pipeline {play_pipeline.__version__}"
+
+
+@pytest.mark.parametrize("kind", ["editable", "source"])
+def test_update_refuses_to_replace_a_checkout(monkeypatch, kind):
+    monkeypatch.setattr(cli, "_install_kind", lambda: (kind, "file:///dev/checkout"))
+    monkeypatch.setattr(cli.subprocess, "call", lambda *a, **k: pytest.fail("pip must not run"))
+    assert cli.update(force=False) == 2
+
+
+def test_update_installs_github_main_with_this_interpreter(monkeypatch):
+    calls = []
+    monkeypatch.setattr(cli, "_install_kind", lambda: ("installed", ""))
+    monkeypatch.setattr(cli.subprocess, "call", lambda cmd: calls.append(cmd) or 0)
+    monkeypatch.setattr(cli.subprocess, "run", lambda *a, **k: type("R", (), {"stdout": "play-pipeline 9.9.9"})())
+    assert cli.update(force=False) == 0
+    assert calls == [[cli.sys.executable, "-m", "pip", "install", "--upgrade", cli._REPO]]
+    assert "@" not in cli._REPO.split("github.com/")[1]       # no @ref: GitHub's default branch
+
+
+class _Dist:
+    def __init__(self, files):
+        self.files = files
+
+    def read_text(self, name):
+        return self.files.get(name)
+
+
+@pytest.mark.parametrize("files,kind", [
+    ({"INSTALLER": "pip\n"}, "installed"),
+    ({"INSTALLER": "pip\n", "direct_url.json": '{"url": "file:///co", "dir_info": {"editable": true}}'}, "editable"),
+    ({"PKG-INFO": "…"}, "source"),               # the egg-info a build leaves in a checkout
+])
+def test_install_kind(monkeypatch, files, kind):
+    import importlib.metadata
+    monkeypatch.setattr(importlib.metadata, "distribution", lambda name: _Dist(files))
+    assert cli._install_kind()[0] == kind
+
+
+# --------------------------------------------------------------------- package manifest
+
+def test_every_package_on_disk_is_in_pyproject():
+    tomllib = pytest.importorskip("tomllib")
+    tool = tomllib.loads((ROOT / "pyproject.toml").read_text())["tool"]["setuptools"]
+    on_disk = {".".join(p.parent.relative_to(ROOT).parts)
+               for top in ("play_pipeline", "deploy", "playconsole")
+               for p in (ROOT / top).rglob("__init__.py") if "__pycache__" not in p.parts}
+    assert on_disk | {"play_pipeline.examples"} == set(tool["packages"])
+    assert tool["package-dir"] == {"play_pipeline.examples": "examples"}
+
+
+def test_package_data_covers_every_file_read_at_runtime():
+    tomllib = pytest.importorskip("tomllib")
+    tool = tomllib.loads((ROOT / "pyproject.toml").read_text())["tool"]["setuptools"]
+    data = tool["package-data"]
+    where = {"play_pipeline": ROOT / "play_pipeline", "play_pipeline.examples": ROOT / "examples",
+             "deploy": ROOT / "deploy", "deploy.dashboard": ROOT / "deploy" / "dashboard"}
+    shipped = {f.resolve() for pkg, globs in data.items() for g in globs for f in where[pkg].glob(g)}
+    needed = [settings.TEMPLATE, ROOT / "examples" / "focus-timer.no-aab.play.json",
+              ROOT / "deploy" / "resources" / "curse_words_en_us.txt",
+              *[p for p in (ROOT / "deploy" / "dashboard" / "static").iterdir() if p.is_file()],
+              *[p for p in (ROOT / "deploy" / "dashboard" / "templates").iterdir() if p.is_file()]]
+    assert [str(n) for n in needed if n.resolve() not in shipped] == []
+
+
+# --------------------------------------------------------------------- dashboard server
+
+@pytest.fixture
+def dashboard(tmp_path, monkeypatch):
+    from http.server import ThreadingHTTPServer
+    from deploy.dashboard.server import Handler
+    monkeypatch.chdir(tmp_path)                          # the workspace: .env lands here
+    httpd = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    httpd.allowed_hosts = {"127.0.0.1", "localhost", "[::1]"}
+    threading.Thread(target=httpd.serve_forever, daemon=True).start()
+    port = httpd.server_address[1]
+
+    def call(method, path, body=None, headers=None):
+        c = http.client.HTTPConnection("127.0.0.1", port, timeout=10)
+        h = {"Host": f"127.0.0.1:{port}", "Content-Type": "application/json",
+             "Origin": f"http://127.0.0.1:{port}", **(headers or {})}
+        c.request(method, path, None if body is None else json.dumps(body), h)
+        r = c.getresponse()
+        return r.status, json.loads(r.read() or b"{}")
+
+    yield call, tmp_path
+    httpd.shutdown()
+    httpd.server_close()
+
+
+def test_settings_api_reads_and_writes_the_workspace_env(dashboard):
+    call, ws = dashboard
+    status, snap = call("GET", "/api/settings")
+    assert status == 200 and snap["exists"] is False and snap["sections"]
+    status, res = call("POST", "/api/settings", {"values": {"PLAY_DEVELOPER_ID": "123"}})
+    assert status == 200 and res["ok"] and res["changed"] == ["PLAY_DEVELOPER_ID"]
+    assert "PLAY_DEVELOPER_ID=123" in (ws / ".env").read_text().splitlines()
+    status, res = call("POST", "/api/settings", {"values": {"PLAY_MAX_RETRIES": "x"}})
+    assert res["ok"] is False and res["errors"][0]["key"] == "PLAY_MAX_RETRIES"
+
+
+@pytest.mark.parametrize("headers", [
+    {"Content-Type": "text/plain"},              # a cross-site "simple" POST needs no preflight
+    {"Origin": "http://evil.example"},
+    {"Host": "evil.example:8770"},               # DNS rebinding
+])
+def test_foreign_requests_are_refused_before_anything_runs(dashboard, headers):
+    call, ws = dashboard
+    status, _ = call("POST", "/api/settings", {"values": {"PLAY_DEVELOPER_ID": "123"}}, headers)
+    assert status == 403
+    assert not (ws / ".env").exists()
+
+
+def test_rebinding_host_cannot_read_settings(dashboard):
+    call, _ = dashboard
+    assert call("GET", "/api/settings", headers={"Host": "evil.example:8770"})[0] == 403
+
+
+def test_defaults_carry_the_example_and_version(dashboard):
+    call, ws = dashboard
+    status, d = call("GET", "/api/defaults")
+    assert status == 200 and d["example"]["app"]["package_name"]
+    assert d["version"] == play_pipeline.__version__ and d["workspace"] == str(ws.resolve())
+
+
+def test_busy_port_is_a_clear_message_not_a_traceback(capsys):
+    from deploy.dashboard.server import serve
+    with socket.socket() as s:
+        s.bind(("127.0.0.1", 0))
+        s.listen()
+        assert serve("127.0.0.1", s.getsockname()[1]) == 1
+    err = capsys.readouterr().err
+    assert "already in use" in err and "lsof -ti tcp:" in err
+
+
+# --------------------------------------------------------------------- first-run setup
+
+def test_launch_never_prompts_in_the_terminal(tmp_path, monkeypatch, capsys):
+    """A fresh folder starts the dashboard, which asks for the settings itself."""
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr(cli.setup_wizard, "run", lambda *a, **k: pytest.fail("terminal setup must not run"))
+    started = []
+    import deploy.dashboard.server as server
+    monkeypatch.setattr(server, "serve", lambda host, port, open_browser: started.append(port) or 0)
+    assert cli.main(["--no-browser", "--port", "8799"]) == 0
+    assert started == [8799]
+    out = capsys.readouterr().out
+    assert "Setup needed in" in out and "PLAY_DEVELOPER_ID" in out
+
+
+def test_deploy_is_refused_until_setup_is_done(dashboard):
+    call, ws = dashboard
+    status, res = call("POST", "/api/deploy", {"input": {}, "plan_only": True})
+    assert status == 200 and res["ok"] is False
+    assert [m["key"] for m in res["setup_required"]] == list(settings.REQUIRED)
+
+
+def test_key_upload_endpoint(dashboard):
+    from tests.test_settings import sa_key_text
+    call, ws = dashboard
+    status, res = call("POST", "/api/settings/service-account", {"json": sa_key_text()})
+    assert status == 200 and res["ok"] and (ws / "secrets" / "play-service-account.json").is_file()
+    status, snap = call("GET", "/api/settings")
+    assert "PLAY_SERVICE_ACCOUNT_JSON" not in [m["key"] for m in snap["setup_missing"]]
+    assert call("POST", "/api/settings/service-account", {"json": "{}"})[1]["ok"] is False

@@ -1,7 +1,8 @@
 """Read current remote state, inside one edit (PRD §10A).
 
 Data Safety has no read endpoint (discovery lists only the POST), so it is not
-diffed; make_plan always emits set_data_safety.
+diffed; make_plan emits set_data_safety whenever the spec carries one, and
+manufacture leaves it None until the Play Console CSV template is mapped.
 """
 from __future__ import annotations
 
@@ -36,12 +37,15 @@ def _release_from_track_body(track_body: dict | None) -> Release | None:
     releases = (track_body or {}).get("releases") or []
     if not releases:
         return None
-    # ponytail: diffs only the first release; a track holding several (e.g. completed +
-    # inProgress) always re-emits set_track. Match by version code if that matters.
+    # Only the first release on the track is diffed, so a track holding several (a
+    # completed one plus a staged inProgress one) re-emits set_track every run. That
+    # over-writes rather than under-writes, so it is safe; making it exact means
+    # matching by version code.
     r = releases[0]
     try:
         return Release(version_codes=[int(v) for v in r.get("versionCodes", [])],
-                       status=r.get("status", "draft"), user_fraction=r.get("userFraction"),
+                       status=r.get("status", "draft"), name=r.get("name", ""),
+                       user_fraction=r.get("userFraction"),
                        release_notes={n["language"]: n["text"] for n in r.get("releaseNotes", [])})
     except ValidationError:
         return None

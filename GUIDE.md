@@ -16,19 +16,64 @@ Last verified live: **2026-09-17**, Play Console build `play_console_ui_20260916
 
 ## 1. Install (once)
 
+One command installs the tool, asks for the settings it needs, and opens the
+dashboard. Run it in the folder that should hold `.env`, `secrets/` and `output/`
+— that folder is the tool's workspace:
+
 ```bash
-pip install -r requirements.txt
+python3 -m pip install "git+https://github.com/krish-dabhi45/Play-store-console-deployment-flow.git" && python3 -m play_pipeline
 ```
 
-Needs Python 3.10+ and Google Chrome.
+Needs Python 3.10+, Google Chrome, and a machine that can `git clone` this repo (it
+is private). It starts the dashboard and opens it in your browser; until the
+required settings are saved, the dashboard opens on its setup screen (§2).
+
+| Command | Does |
+|---|---|
+| `play-pipeline` | dashboard on `http://127.0.0.1:8770`; opens on its setup screen until the required settings are saved |
+| `play-pipeline setup` | the same settings asked in the terminal instead (optional) |
+| `play-pipeline update` | install the newest release (GitHub `main`) over this one |
+| `play-pipeline --version` | the installed version |
+| `play-pipeline --port 9000 --no-browser` | another port (also `PLAY_DASHBOARD_PORT`); do not open a browser |
+
+`play-pipeline: command not found` means pip put the script in a folder that is not
+on `PATH`; `python3 -m play_pipeline …` runs the same command. The pipeline CLIs
+used in the rest of this guide (`python3 -m playconsole …`, `python3 -m deploy …`)
+come with the same install.
+
+**Working on the code** (the dev machine): from the repo root, `pip install -e .`
+(`pip install -r requirements.txt` does the same). Edits then take effect with no
+reinstall. `play-pipeline update` refuses to run on such an install unless you
+pass `--force`, because it would replace your checkout with a snapshot of `main`.
+Shipping a new version: [RELEASE.md](RELEASE.md).
 
 ## 2. Configure (once)
 
-```bash
-cp .env.example .env
-```
+The dashboard asks. Until four settings are saved it opens on **Set up Play
+Pipeline**, and **Deploy** reopens that screen instead of starting a run:
 
-Set these in `.env`:
+| Setting | Needed for | Entered as |
+|---|---|---|
+| `PLAY_DEVELOPER_ID` | creating the app and pushing App content | the number in your console URL |
+| `NVIDIA_API_KEY` | manufacture (the LLM that writes the listing) | pasted; never sent back to the browser |
+| `NVIDIA_MODEL` | manufacture | a current model id |
+| `PLAY_SERVICE_ACCOUNT_JSON` | plan and deploy | **Upload key file** — the JSON key from Google Cloud Console -> IAM -> Service Accounts -> Keys |
+
+Every value is checked with the code the pipeline runs: an invalid one is refused
+with the reason and nothing is written (what you typed stays in the form), and an
+uploaded key is accepted only if the pipeline's own loader
+(`deploy/executor/auth.py`) can build credentials from it. Saved values go to
+`.env` in the folder `play-pipeline` runs from, created from the template
+[`play_pipeline/env.example`](play_pipeline/env.example); the key file goes to
+`secrets/play-service-account.json` there. Both are owner-only (`chmod 600`). A
+value set in the shell's environment counts too, since the commands read it first.
+
+Once saved, the dashboard stops asking. Every setting (the four above and the
+rest) is changed later under **Settings** (§5.5); each Validate and Deploy reads
+`.env` fresh, so no restart is needed. `play-pipeline setup` asks the same four in
+the terminal, for a machine where you prefer that.
+
+The settings this guide's app-creation steps use:
 
 | Variable | Required | Example | What it is |
 |---|---|---|---|
@@ -36,7 +81,7 @@ Set these in `.env`:
 | `PLAY_APP_PACKAGE` | **yes** (or pass `--package`) | `com.mycompany.myapp` | the app's package name — see rules below |
 | `PLAY_APP_NAME` | yes (or pass it as the argument) | `My App` | display name, max 30 characters (the console form's limit) |
 | `PLAY_LANGUAGE` | no, default `en-US` | `en-GB` | default store language, sent as-is to Google |
-| `PLAY_CDP_PORT` | no, default `9222` | `9222` | Chrome's remote-debugging port |
+| `PLAY_CDP_PORT` | no, unset = auto-discovered | `9222` | Chrome's remote-debugging port to attach to |
 | `PLAY_CREATE_TIMEOUT` | no, default `60` | `60` | seconds for the create + setup calls |
 | `PLAY_READY_TIMEOUT` | no, default `30` | `30` | seconds to wait for the new app's dashboard data after setup |
 
@@ -204,6 +249,7 @@ any write) prints the app's current content afterwards, read back from the conso
 |---|---|---|
 | Set privacy policy | `--privacy-policy URL` | `PATCH /privacyPolicy?updateMask.paths=url` `{"1": URL}` |
 | Ads | `--ads yes\|no` | `PATCH /adsDeclaration?updateMask.paths=developer_declaration` `{"1": 2}` yes / `{"1": 1}` no |
+| Advertising ID | `--no-advertising-id` | `PATCH /declarations/POLICY_DECLARATION_ID_ADVERTISING_ID` declaration 6, question 66 = false |
 | Select an app category | `--category NAME` | `PATCH /storesettings?updateMask.paths=app_category` `{"1": appRef, "3": {"1": enum}}` — names in `app_content.APP_CATEGORIES` (32 app + 18 game) |
 | …and provide contact details | `--contact-email`, `--contact-phone`, `--website` | `PATCH /storesettings?updateMask.paths=app_contact_information` `{"1": appRef, "4": {"1": email, "2": phone, "3": website}}` |
 | Target audience | `--age-bands 13_15 16_17 18_PLUS` | `PATCH /targetAudienceContent?updateMask.paths=<7 paths>` `{"1": [bands], "2": {}, "11": true, "12": 0}` |
@@ -245,18 +291,205 @@ because those are the only answers that were captured:
 The console then shows "Change saved. Send for review in Publishing overview" —
 nothing is sent for review by this tool.
 
-### 5.2 What still needs a build: store listing, bundle, release
+### 5.2 Store listing, bundle and release — the `deploy` pipeline
 
-Those go through the service-account `androidpublisher` API (`deploy/`). That
-part could **not** be run on 2026-09-17: `secrets/play-service-account.json` does
-not exist and no `.aab` is on this machine. Also, `deploy/`'s Data-safety CSV is a
-placeholder that Google rejects (see `deploy/manufacture.py`), so keep using
-`--no-data-collection` (or the console) for data safety.
+The store listing text, the app bundle, the track release and Data safety go
+through the service-account `androidpublisher` API in `deploy/`. It reads two things
+from `.env` (both already there): `PLAY_SERVICE_ACCOUNT_JSON`
+(`secrets/play-service-account.json`, the JSON key from Google Cloud) and the
+`NVIDIA_*` keys that write the listing prose.
 
-Once `secrets/play-service-account.json` and an `.aab` exist: `python -m deploy
-manufacture --input <play.json>` → `plan` → `deploy` (README, "Deploy pipeline").
+**One command does all of it** — manufacture the listing, create the app shell if it
+does not exist yet, plan the diff, and deploy:
 
-### 5.3 Delete a never-published app
+```bash
+python -m deploy run --input examples/focus-timer.no-aab.play.json --yes
+```
+
+`run` executes four stages in order and stops at the first failure:
+
+1. **manufacture** — the LLM writes the per-locale listing prose (title, short and
+   full description, release notes) from `concept.pitch`; every other field is copied
+   from the input verbatim, never invented. Writes the spec to
+   `output/<package>-<first version code>.json`.
+2. **app** — probes the package with the service account. If Google 404s it, the app
+   shell is created via `python -m playconsole` (§4) and, in the **same call**, its
+   **App content** is filled from the input: privacy policy, ads, category, contact,
+   target audience, data safety, sign-in, and the financial/health/government
+   declarations plus content rating (see §5.2a). The flow **remembers the console id
+   of every app it creates** (in the run-state DB, `PLAY_DB_PATH`), so on later runs
+   an existing app is converged to the input automatically — every declaration is an
+   idempotent write. `app.app_id` is needed only for an app created **outside** this
+   flow (the androidpublisher API cannot resolve the id from the package); without it
+   the stage says exactly what to add. So a first-ever deploy needs no separate step,
+   and neither does a re-run.
+3. **plan** — diffs the manufactured spec against what is already on the store and
+   prints the exact edit operations.
+4. **deploy** — stages the edits, runs Google's dry-run validation, waits at the
+   review gate (below), then commits.
+
+Flags: `--plan-only` stops after stage 3 (nothing is written to the store); `--yes`
+skips the review gate on non-production tracks; `--out PATH` overrides where the spec
+is written; `--input` is required. `run` returns the first stage's non-zero exit,
+and the codes are by cause: `0` success/no-op · `2` validation or data rejected ·
+`3` auth or app-not-found · `4` declined at the gate · `1` unexpected.
+
+#### 5.2a App content (privacy policy, ads, ratings, declarations)
+
+The androidpublisher API has **no field** for the App content declarations, so the
+`app` stage pushes them through the Play Console's own endpoints (`python -m
+playconsole`, §5), from your input's `app_content` block and `urls.privacy_policy_url`
+/ `app.category` / `contact`. What it sends, and from which field:
+
+| Console App-content task | Input field | Sent |
+|---|---|---|
+| Privacy policy | `urls.privacy_policy_url` | the URL — **required**: `run` and the dashboard's Deploy refuse to start without it (`privacy.missing`), before manufacture |
+| Ads | `app_content.contains_ads` | yes / no — **default yes** |
+| Advertising ID | `app_content.uses_advertising_id` | **default: read from `release.aab_path`** — "No" when no module manifest declares `com.google.android.gms.permission.AD_ID`. `false` with a bundle that declares it is blocked (`ad_id.contradicts_bundle`). `true` (or no bundle and no answer) leaves it for the console, with a note |
+| App category | `app.category` | the category, as given in the input |
+| Contact details | `contact.email/website/phone` | as given |
+| Target audience | `app_content.target_age_bands` | age bands — **default all of 13_15, 16_17, 18_PLUS** (everyone 13 and up) |
+| Data safety | `app_content.collects_user_data` | **"No" — collects/shares no required user data — saved, by default.** Set it `true` and give `data_safety.csv_path` to send the real answers instead (deploy stage) |
+| App access (sign-in) | `app_content.sign_in_required` | "not restricted" when `false` |
+| Financial / Health / Government | `app_content.has_financial_features` / `has_health_features` / `is_government_app` | the "none / no" declaration when `false` |
+| Content rating | `app_content.rate_content_all_no` | IARC 10.0 as **"All other app types"**, contact = `contact.email`, and **No** to every section — Downloaded app, User content sharing, Online content, Promotion or sale of age-restricted products or activities, Miscellaneous — then calculated and applied (rates Everyone / PEGI 3) |
+
+Only the **"no / none"** side of sign-in, financial, health, government and
+advertising ID is available (that is all that was captured), and content rating is only the all-"No"
+questionnaire — so set any of those `true` **only** if it is true, and then finish
+that one page in the console. `data_safety.collected` is notes for a human and does
+not change what is sent: Data safety is answered "No" unless
+`app_content.collects_user_data` is `true`, and then the real answers need
+`data_safety.csv_path` (without it the form is left unset and Google blocks review) —
+see §5.2 Data safety.
+
+#### 5.2b Store listing graphics
+
+The Store listing's visual assets go through the **deploy** stage (androidpublisher
+`edits.images`), from the `media` block — keyed by package, so no `app.app_id` is
+needed. Each section is set as an exact, ordered list (delete-all then upload), and a
+re-run that matches uploads nothing (the stored sha256 is remembered). They are
+planned and shown in the console's own order:
+
+| Console section | `media` field | Requirement | Count |
+|---|---|---|---|
+| Common visual assets — app icon | `icon` | **512×512**, 32-bit PNG with alpha, ≤ 1 MB | 1 |
+| Common visual assets — feature graphic | `featureGraphic` | **1024×500**, PNG or JPEG | 1 |
+| Phone screenshots | `phoneScreenshots` | 320–3840 px per side, PNG (24-bit, no alpha) or JPEG | up to 8 |
+| Tablet — 7-inch | `sevenInchScreenshots` | 1080–7680 px per side | up to 8 |
+| Tablet — 10-inch | `tenInchScreenshots` | 1080–7680 px per side | up to 8 |
+
+Every file is checked locally (format, dimensions, colour, size, count) before the
+run spends anything; a bad file is named at input validation. Google marks the Store
+listing complete only once the icon, the feature graphic and **≥ 2 phone
+screenshots** are set — supply at least those to finish the listing.
+
+#### With or without an `.aab`
+
+- **`aab_path: null`** (as in `examples/focus-timer.no-aab.play.json`) — deploys the
+  app details and store listing and does **not** publish a release. The
+  `version_codes` in the input are not sent, because no bundle carries them; the run
+  prints `deploying details/listing only, not publishing a release on track '…'` and
+  commits the listing. Use this to push listing text before you have a signed build.
+- **`aab_path` set to a signed `.aab`** — uploads the bundle, then publishes a release
+  on `release.track` (default `internal`) naming that bundle's version code.
+
+#### The review gate
+
+With `PLAY_REQUIRE_APPROVAL=1` (the default), after the dry run passes and before
+anything is committed, `deploy` prints the listing it is about to publish and asks
+`Publish now? [y/N]`. Answer `n` to abort with nothing written (exit 4). `--yes` skips
+this on non-prod tracks; on `production` it is always asked, `--yes` or not.
+
+#### Data safety
+
+By default the `app` stage answers the form **"No"** (the app collects or shares no
+required user data) and **saves** it — the same captured console write as the other
+declarations. Two other states, both explicit:
+
+- **`app_content.collects_user_data: true` + `data_safety.csv_path`** — the app does
+  collect data. Google's form is a fixed questionnaire whose question ids exist only
+  in the CSV you export from Play Console (App content -> Data safety -> Export to
+  CSV); point `csv_path` at that export, put the answers in `data_safety.answers`,
+  and the `deploy` stage fills the "Response value" column and sends it
+  (`applications.dataSafety`). The "No" declaration is then not sent.
+- **`collects_user_data: true` with no `csv_path`** — Data safety is **left unset**,
+  and the run says so at input validation, before manufacture. Google blocks review
+  until it is complete.
+
+`data_safety.collected` is notes for whoever fills the export; it is never sent and
+never changes what is sent.
+
+#### Run one stage at a time
+
+All of these read the same files `run` does, so you can drive the flow by hand:
+
+```bash
+python -m deploy manufacture --input examples/focus-timer.no-aab.play.json
+#   -> writes output/<package>-<first version code>.json
+python -m deploy plan   --spec output/<package>-<first version code>.json   # diff only, no store call
+python -m deploy deploy --spec output/<package>-<first version code>.json --yes
+python -m deploy status --run-id <id>     # why a run halted, read back from the ledger
+```
+
+### 5.3 The input file
+
+`--input` takes one JSON file with every fact about the app plus the short pitch the
+LLM turns into the listing. Real, runnable examples ship in `examples/`
+(`focus-timer.no-aab.play.json`, `relay-habit-tracker.play.json`). The shape:
+
+```jsonc
+{
+  "app": {
+    "package_name": "com.mycompany.myapp",  // required; the package you own (§2 rules)
+    "name": "My App",                        // shell display name, <= 30 chars
+    "app_id": "",                             // only for an app created OUTSIDE this flow; the flow remembers its own
+    "default_locale": "en-US",
+    "locales": [],                            // extra listing languages; default always included
+    "category": "PRODUCTIVITY"                // App content -> category (pushed via the console, §5.2a)
+  },
+  "concept": {
+    "pitch": "One paragraph describing what the app does — the ONLY thing the LLM writes from.",
+    "features": [], "audience": "", "tone": "clear, friendly",
+    "changelog": []                           // empty = first release, no release notes
+  },
+  "contact": { "email": "support@mycompany.com", "website": "", "phone": "" },
+  "urls": { "privacy_policy_url": "https://mycompany.com/privacy" },
+  "release": {
+    "track": "internal",                      // internal | alpha | beta | production
+    "aab_path": null,                         // null = listing/details only; a path = publish a release
+    "version_codes": [1],
+    "status": "draft",                        // draft | completed | inProgress | halted
+    "all_countries": true                     // target the release at every country
+  },
+  "data_safety": { "collected": [] },         // or add csv_path + answers (§5.2)
+  "app_content": {                            // App content declarations (§5.2a) — your ground truth
+    "contains_ads": true,                     // default yes
+    "target_age_bands": ["13_15", "16_17", "18_PLUS"],   // default: everyone 13 and up
+    "sign_in_required": false,
+    "has_financial_features": false,
+    "has_health_features": false,
+    "is_government_app": false,
+    "collects_user_data": false,              // default: Data safety answered "No" and saved
+    "rate_content_all_no": true               // all-"No" IARC rating; false = rate it in the console
+  },
+  "media": {                                  // Store listing graphics (§5.2b), by console section
+    "icon": null,                             // Common visual assets: 512x512 32-bit PNG (alpha)
+    "featureGraphic": null,                   //   and 1024x500 PNG/JPEG
+    "phoneScreenshots": [],                   // Phone: 320-3840 px per side, up to 8
+    "sevenInchScreenshots": [],               // Tablet 7": 1080-7680 px per side, up to 8
+    "tenInchScreenshots": []                  // Tablet 10": 1080-7680 px per side, up to 8
+  }
+}
+```
+
+Only `app.package_name`, `concept.pitch`, `contact.email` and `release.version_codes`
+are required; the rest are optional — the values above are what a first internal
+deploy typically uses (a brand-new, never-published app takes `status: "draft"` until
+its first Console publish). Every value is validated locally before any store or LLM
+call, so a typo stops the run before it spends anything.
+
+### 5.4 Delete a never-published app
 
 ```bash
 python -m playconsole --delete-app 4973645392773652346 --confirm-package com.zze2e.t1789650662
@@ -267,6 +500,61 @@ Reads the app first and refuses unless `--confirm-package` equals its package
 wrong package is refused with the app's real name and package printed; the right
 one deletes.
 
+### 5.5 Dashboard — fill and deploy from a browser
+
+The same pipeline, driven from a web form instead of an input file.
+
+```bash
+play-pipeline                       # serves http://127.0.0.1:8770 and opens it
+python -m deploy.dashboard          # the same server from a checkout; opens no browser
+```
+
+Standard-library only (`http.server`, no web framework); it reimplements no
+pipeline logic. Host and port override with `--host` / `--port` or
+`PLAY_DASHBOARD_HOST` / `PLAY_DASHBOARD_PORT`. It answers only requests whose
+`Host` names this machine, and only JSON POSTs from its own page — another
+website open in the same browser cannot drive it.
+
+**Stop it / free the port.** In the terminal that runs it, `Ctrl+C`. If it is in
+the background, or the port is stuck, kill whatever holds it — starting on a busy
+port prints this same command instead of a traceback. It reads the port, so it
+still works after you override `PLAY_DASHBOARD_PORT`:
+
+```bash
+kill $(lsof -ti tcp:${PLAY_DASHBOARD_PORT:-8770})      # macOS / Linux; -ti prints just the PID
+# force it if a run is mid-flight:  kill -9 $(lsof -ti tcp:${PLAY_DASHBOARD_PORT:-8770})
+```
+
+- **Fill or import.** Type every field in the form, or paste a `play_input.json` /
+  choose a `.json` file in the Import card and press **Load into Form** (button
+  turns green — "✓ Loaded"). **Load example** fills it from
+  `examples/focus-timer.no-aab.play.json`. **Export as JSON** shows the form as the
+  exact input the pipeline would receive.
+- **Card colours** track each section against the real validator: **white** = empty
+  or not yet proven, **green** = the validator passed it (or it has content and the
+  latest background check found no problem), **red** = a Validate/Deploy flagged it.
+  A card glows in its colour only while the pointer is over it.
+- **First-run setup** (§2) opens on load while a required setting is missing,
+  and Deploy is refused (`setup_required`) until it is complete.
+- **Settings** (sidebar → Settings) shows every `.env` setting grouped as in the
+  template, with its description, a **required** tag on the four a full run
+  needs, and **environment overrides** on any key also set in the dashboard's own
+  environment (the `.env` value is ignored while it is). **Save settings** (or
+  Enter) checks the values with the same code every command runs at startup; one
+  invalid value and nothing is written. The API key is never sent to the browser —
+  only a mask — and a blank key field keeps the saved key. A missing required
+  setting or a service-account path with no key file behind it is a warning, not
+  a block, and also shows as a banner at the top of the page. The next Validate or
+  Deploy reads the new values; no restart.
+- **Validate** runs the CLI's `validate_input` (`POST /api/validate`) and pops the
+  result — the passing summary, or every issue with its field. Nothing is sent to
+  Google.
+- **Validate & Deploy** validates first; a blocked input never starts a run.
+  Otherwise it writes `output/<package>-input.json` and spawns
+  `python -m deploy run --input … [--plan-only] [--yes]`, streaming the stage view
+  (manufacture → app → plan → deploy) and log below. The **mode** dropdown picks
+  *Full deploy* or *Plan only* (`--plan-only`, never commits); **Stop** ends a run.
+
 ## 6. Rate limit and the quota guard
 
 Google limits `createAppV2` **per account** (`HTTP 429`, `RESOURCE_EXHAUSTED`) — the
@@ -275,15 +563,17 @@ attempt made while limited restarts Google's window.
 
 The tool records every `createAppV2` outcome in `PLAY_CREATE_HISTORY`
 (`secrets/create_history.json`) and refuses locally — exit `4`, before Chrome or
-Google is touched — on either of two rules:
+Google is touched — on one rule:
 
 | Rule | Refuses when | Clears |
 |---|---|---|
-| **5 per day** | 5 successful creates already fall inside the last 24 hours | when the oldest of those 5 turns 24 h old |
 | **7-day lockout** | `createAppV2` answered `429` within the last 7 days | 7 days after that 429 |
 
-Whichever wait is longer applies, and the message names the rule and the exact
-clock time it clears, e.g.:
+There is **no local daily cap**: the tool creates as many apps a day as you ask
+it to, until Google itself answers `429`. Successful creates are still written to
+the log, but no rule reads them.
+
+The message names the rule and the exact clock time it clears, e.g.:
 
 ```
 error: skipping create — createAppV2 returned HTTP 429 on Fri 18 Sep 11:49; this
@@ -294,11 +584,10 @@ The 429 lockout is **flat, not escalating**, and a later successful create does 
 lift it — a 429 means the account's window is spent, and re-probing it early is what
 keeps it spent.
 
-Both numbers live as `MAX_PER_DAY` and `LOCKOUT_SECONDS` in
-`playconsole/quota_guard.py`. They are **constants, not settings**: they model a
-limit Google enforces server-side, so there is no `.env` var to widen them — only
-`PLAY_CREATE_HISTORY`, which says where the log goes. `--force` skips both for one
-run.
+The lockout lives as `LOCKOUT_SECONDS` in `playconsole/quota_guard.py`. It is a
+**constant, not a setting**: it models a limit Google enforces server-side, so
+there is no `.env` var to shorten it — only `PLAY_CREATE_HISTORY`, which says
+where the log goes. `--force` skips it for one run.
 
 Only this tool's own creates are in that log; apps people create by hand in the
 console spend the same Google quota but are invisible here.
@@ -318,59 +607,82 @@ console spend the same Google quota but are invisible here.
 - **A Play account that is not Chrome's first signed-in Google account** — the
   tool always uses `/u/0/` and `X-Goog-AuthUser: 0`.
 
----
-
-## From Python
-
-```python
-import asyncio
-from playconsole.config import load_config
-from playconsole.create_app import (
-    create_app_direct, dashboard_url, PackageUnavailable, PlayConsoleError,
-    SetupIncomplete)
-
-cfg = load_config(".env")
-try:
-    app_id = asyncio.run(create_app_direct(
-        cfg, app_name="My App", package="com.mycompany.myapp", language="en-US"))
-    print("ready:", dashboard_url(cfg, app_id))
-except SetupIncomplete as e:      # the app exists — never retry the create
-    print("created but not ready:", e.app_id, e)
-except PackageUnavailable as e:   # the console refused the package; nothing created
-    print(e)
-except PlayConsoleError as e:     # includes QuotaCooldown and SessionExpired
-    print("not created (or unknown — read the message):", e)
-```
-
-`package` falls back to `cfg.package_name` (`PLAY_APP_PACKAGE`) when omitted.
-
----
-
 ## Testing
 
-### Level 1 — unit tests (no browser, no network)
+Two kinds: tests that touch nothing outside the process (run any time), and tests
+that hit real Chrome or real Google (run deliberately, on a throwaway app).
+
+### Offline — no browser, no network
+
+Chrome and the Google APIs are stubbed, so nothing is sent anywhere.
 
 ```bash
-python -m pytest tests/test_create_app.py      # or: python tests/test_create_app.py
+python -m pytest tests/                                  # whole suite: 369 pass, 1 skipped (the live dry-run below)
+python -m pytest tests/deploy/                           # the deploy pipeline only (279)
+python -m pytest tests/deploy/test_e2e_flow.py           # the e2e chain, input -> manufacture -> plan -> deploy -> commit (12)
+python -m pytest tests/test_create_app.py tests/test_app_content.py   # the create path (26 + 16)
+python -m pytest tests/test_settings.py tests/test_play_pipeline.py   # play-pipeline: .env settings, setup, update, package manifest, dashboard guard (33 + 16)
 ```
 
-`tests/test_create_app.py` (26) + `tests/test_app_content.py` (14), all passing.
-test_app_content pins every content request body against the captured ones, the
-enums, the validation, the IARC chain and the read-back decoder. test_create_app
-covers: config parsing; the `createAppV2` body; name/package validation and length
-limits (and that they run before the quota guard or any Chrome connection); that no
-Game/Paid knob exists and `build_body` always sends App + Free; both quota rules and
-that neither is env-tunable; every result case (not signed in → exit 2, package
-availability 3/4/failed → nothing created, 1/2 → create; signing, integrity or
-dashboard failure → exit 3 with the id); the in-page call order 0→1→2→3→4; the tab
-wait surviving "Cannot find default execution context" and `about:blank`; the tab
-being closed when opening fails. Tests that reach the Chrome connection replace it
-with a stub, so no test sends anything to Google.
+**`test_e2e_flow.py` is the automated end-to-end test.** It drives the real CLI
+(`python -m deploy run` and each stage) against a fake Google (`FakeSvc`): it
+manufactures a spec from an example input, creates the app shell when the fake 404s
+the package, plans the diff, runs the dry run, and commits — asserting the exact
+ops, their order, and the bytes sent at each step, including that an aab-less run
+deploys the listing and details and skips the release. The other `tests/deploy/`
+files pin the aggregator, the plan diff, the Data Safety renderer, error
+classification and the input validator.
 
-### Level 2 — real test app (the only full test of the create path)
+`test_app_content` (14) pins every content request body against the captured ones,
+the enums, the validation, the IARC chain and the read-back decoder.
+`test_create_app` (26) covers: config parsing; the `createAppV2` body; name/package
+validation and length limits (and that they run before the quota guard or any Chrome
+connection); that no Game/Paid knob exists and `build_body` always sends App + Free;
+both quota rules and that neither is env-tunable; every result case (not signed in →
+exit 2, package availability 3/4/failed → nothing created, 1/2 → create; signing,
+integrity or dashboard failure → exit 3 with the id); the in-page call order
+0→1→2→3→4; the tab wait surviving "Cannot find default execution context" and
+`about:blank`; the tab being closed when opening fails. Tests that reach the Chrome
+connection replace it with a stub, so no test sends anything to Google.
 
-This creates a real app, so run it only after changing `playconsole/create_app.py`
-or `playconsole/app_content.py`, and delete the app afterwards (§5.3):
+### LLM smoke over a real socket (no API key, no quota)
+
+```bash
+python tests/verify_llm_smoke.py                         # prints VERIFIED, or raises
+```
+
+Runs `python -m deploy manufacture` for real over TCP against a local server that
+speaks the NVIDIA NIM wire format — real config, real `httpx`, the real streamed
+parse/validate/repair loop and spec assembly; only NVIDIA itself is substituted. The
+server answers the first request with rule-breaking copy and the second clean, so the
+repair loop is exercised end to end.
+
+### Live — real Chrome or real Google (run deliberately)
+
+**A real deploy end-to-end** — manufacture, create-the-app-if-missing, plan and
+deploy against your real Play Console. Use a TEST package **you own** on the
+`internal` track. `--plan-only` runs manufacture + plan and stops before any store
+write; drop it (add `--yes`) to actually deploy:
+
+```bash
+python -m deploy run --input examples/focus-timer.no-aab.play.json --plan-only   # manufacture + plan, no store write
+python -m deploy run --input examples/focus-timer.no-aab.play.json --yes         # full deploy (listing/details; a release too if aab_path is set)
+```
+
+**A live dry-run against Google that never commits** — opens a real edit, applies the
+ops, runs `edits.validate`, then `edits.delete`; it proves Google accepts the
+requests without publishing anything or posting Data Safety. Needs a real SA key and
+a manufactured spec on a TEST package (this is the one test skipped by `pytest tests/`
+until you enable it):
+
+```bash
+PLAY_LIVE_DRYRUN=1 PLAY_LIVE_SPEC=output/<package>-<version>.json \
+  python -m pytest tests/deploy/test_apply_dryrun.py -k live_dry_run
+```
+
+**Create a real app** (the only full test of the create path). Run only after
+changing `playconsole/create_app.py` or `playconsole/app_content.py`, and delete the
+app afterwards (§5.4):
 
 ```bash
 TS=$(date +%s)
@@ -415,7 +727,6 @@ call 4 answers `403`, so the run ends with exit 3 — expected.
 | `the create call did not return within …s` (exit 1) | no response and no app id recorded | check the console app list before re-running |
 | `createAppV2 failed (HTTP 429 …)` (exit 1) | Google's per-account create limit | the guard now records this and blocks for 7 days (exit 4) — see §6 |
 | `skipping create — createAppV2 returned HTTP 429 on …` (exit 4) | 7-day lockout rule, nothing was sent | wait until the printed time, or `--force` (§6) |
-| `skipping create — 5 apps already created in the last 24h …` (exit 4) | daily-cap rule, nothing was sent | wait until the printed time, or `--force` (§6) |
 | `session login required` (exit 2) | the attached Chrome is not signed in (login page, or no `SAPISID` cookie) | sign in at `play.google.com/console` in that Chrome (§3) |
 | `the Play Console tab did not finish loading` (exit 1) | the console page did not load within 30 s | check the network / that `play.google.com` opens in that Chrome, then re-run — nothing was sent |
 | `no Chrome with remote debugging found` (exit 2) | nothing is listening on `PLAY_CDP_PORT` and no `DevToolsActivePort` file was found | do §3 |

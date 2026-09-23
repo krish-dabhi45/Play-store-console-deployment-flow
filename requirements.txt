@@ -1,11 +1,3 @@
-# playconsole/ (create a new app) and deploy/ (plan / deploy / status / harden).
-# Works on Windows and macOS. `pip install -r requirements.txt`
-websockets>=13           # CDP client + local relay (playconsole/cdp.py, cdp_relay.py)
-pydantic>=2              # config model
-python-dotenv>=1.0       # read .env into a local mapping (never mutates os.environ)
-
-# deploy/ — androidpublisher REST pipeline
-google-api-python-client>=2.100   # androidpublisher v3 (edits.*, applications.dataSafety)
-google-auth>=2.20                 # service-account OAuth2
-httpx>=0.27                       # manufacture: deploy/llm.py (NVIDIA NIM client)
-asyncio
+# The dependency list lives in pyproject.toml. From the repo root this installs the
+# checkout in editable mode (live edits, plus the `play-pipeline` command):
+-e .

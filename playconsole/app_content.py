@@ -114,6 +114,15 @@ def write_ads_declaration(cfg: Config, app_id: str, contains_ads: bool) -> tuple
                                      ["developer_declaration"])
 
 
+def write_no_advertising_id(cfg: Config, app_id: str) -> tuple[str, dict]:
+    """Advertising ID: 'No — the app (and its SDKs) do not use advertising ID'
+    (question 66 = false), submitted. Captured from the console's Save on
+    2026-09-23 and read back as submitted. 'Yes' adds per-purpose questions that
+    were never captured, so it is not sent."""
+    return "advertising ID (not used)", _declaration(
+        cfg, app_id, "POLICY_DECLARATION_ID_ADVERTISING_ID", 6, [{"1": 66, "9": {"1": False}}])
+
+
 def write_category(cfg: Config, app_id: str, category: str) -> tuple[str, dict]:
     body = {"1": _app_ref(cfg, app_id), "3": {"1": category_code(category)}}
     return "category", _patch(cfg, app_id, "storesettings", body, ["app_category"])
@@ -338,6 +347,25 @@ class AppContent:
     target_age_bands: list[str]
     data_safety_declared: bool         # the PSL declaration has a submission time
     content_rating: str | None         # e.g. "Everyone / PEGI 3 / USK: All ages / Rated for 3+"
+    advertising_id_declared: bool = False   # the ADVERTISING_ID declaration has a submission time
+
+    def needs_attention(self) -> list[str]:
+        """App-content items Google requires of every app that are still unset."""
+        return [name for name, done in (("privacy policy", self.privacy_policy_url),
+                                        ("advertising ID declaration", self.advertising_id_declared))
+                if not done]
+
+
+def _declared(text: str) -> bool:
+    """policyDeclarations:startupData -> {1: {1: question, 2: {submit time}}, …}:
+    a declaration is submitted when its head carries a submission time."""
+    head = _field(_payload(text), 1)
+    return isinstance(head, list) and isinstance(_field(head, 2), list)
+
+
+def _declaration_read(cfg: Config, app_id: str, decl_id: int) -> dict:
+    return {"method": "POST", "url": f"{_BASE}apps/appContent/policyDeclarations:startupData",
+            "body": {"13": {"1": _app_ref(cfg, app_id), "2": decl_id}}, "query": ""}
 
 
 async def read_app_content(cfg: Config, app_id: str) -> AppContent:
@@ -345,16 +373,17 @@ async def read_app_content(cfg: Config, app_id: str) -> AppContent:
     calls = [_startup(cfg, app_id, "privacyPolicy"),
              _startup(cfg, app_id, "adsDeclaration"),
              _startup(cfg, app_id, "targetAudienceContent"),
-             {"method": "POST", "url": f"{_BASE}apps/appContent/policyDeclarations:startupData",
-              "body": {"13": {"1": _app_ref(cfg, app_id), "2": 3}}, "query": ""},
+             _declaration_read(cfg, app_id, 3),               # Data safety (PSL)
              {"method": "GET", "url": f"{_BASE}{cfg.developer_id}/apps/{app_id}/storesettings",
               "body": None, "query": ""},
              {"method": "GET",
               "url": f"{_BASE}{cfg.developer_id}/apps/{app_id}/contentRating/filledQuestionnaireOverviews",
-              "body": None, "query": "&filter=submitted"}]
+              "body": None, "query": "&filter=submitted"},
+             _declaration_read(cfg, app_id, 6)]               # Advertising ID
     res = await console_rpc(cfg, calls)
     for name, (st, txt) in zip(["privacyPolicy", "adsDeclaration", "targetAudienceContent",
-                                "policyDeclarations", "storesettings", "contentRating"], res):
+                                "policyDeclarations", "storesettings", "contentRating",
+                                "advertisingIdDeclaration"], res):
         _check(f"read {name}", st, txt)
 
     pp = _payload(res[0][1])                       # {1: {1: url}}
@@ -376,10 +405,6 @@ async def read_app_content(cfg: Config, app_id: str) -> AppContent:
         elif isinstance(raw, int):
             bands = [_AGE_NAMES.get(raw, str(raw))]
 
-    psl = _payload(res[3][1])                      # {1: {1: declId, 2: {submit time}}, …}
-    head = _field(psl, 1)
-    declared = isinstance(head, list) and isinstance(_field(head, 2), list)
-
     ss = json.loads(res[4][1])
     cat_code = ss.get("3", {}).get("1")
     contact = ss.get("4", {})
@@ -398,4 +423,5 @@ async def read_app_content(cfg: Config, app_id: str) -> AppContent:
         category=_CATEGORY_NAMES.get(cat_code, str(cat_code)) if cat_code is not None else None,
         contact_email=contact.get("1"), contact_phone=contact.get("2"),
         contact_website=contact.get("3"),
-        target_age_bands=bands, data_safety_declared=declared, content_rating=rating)
+        target_age_bands=bands, data_safety_declared=_declared(res[3][1]), content_rating=rating,
+        advertising_id_declared=_declared(res[6][1]))

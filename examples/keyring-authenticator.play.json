@@ -1,0 +1,65 @@
+{
+  "app": {
+    "package_name": "com.keyring.authenticator",
+    "name": "Keyring Authenticator",
+    "default_locale": "en-US",
+    "locales": [],
+    "category": "TOOLS"
+  },
+  "concept": {
+    "pitch": "Two-factor codes, generated on the device. An account is added by scanning the QR code a site shows, by pasting its otpauth:// link, or by typing the shared secret, and the app supports time-based codes on a 30 or 60 second step and counter-based codes, at six or eight digits, with SHA-1, SHA-256 or SHA-512. Each code sits under the account name with a ring that empties as its window runs down, and turns amber for the last five seconds so you do not start typing a code that is about to expire. Accounts can be grouped by folder, searched by name, and reordered by hand. The vault is encrypted with a key held in the device keystore and is opened with a fingerprint or the device PIN; screenshots of the code list are blocked. A backup is written as a single encrypted file with a passphrase you set, which restores on a new phone without the original one. Time drift against the network clock is measured and shown, so codes rejected as wrong can be traced to a phone clock that is forty seconds out. No account, no network permission, no advertising. Paid once, with no subscription.",
+    "features": [
+      "Time-based and counter-based codes, 6 or 8 digits, SHA-1, SHA-256 or SHA-512",
+      "Added by QR scan, otpauth:// link or typed secret",
+      "Vault encrypted in the device keystore, opened by fingerprint or PIN",
+      "Encrypted backup file with a passphrase you set, restorable on a new phone"
+    ],
+    "audience": "anyone holding two-factor codes for more than a handful of sites",
+    "tone": "plain, technical",
+    "changelog": [
+      "Counter-based codes alongside time-based ones",
+      "Clock drift against the network time shown when codes are rejected",
+      "Folders, and reordering accounts by hand",
+      "Encrypted backup can now be restored without the original device",
+      "Fixed eight-digit codes being truncated to six on accounts imported by link"
+    ]
+  },
+  "contact": {
+    "email": "support@keyring.tools",
+    "website": "https://keyring.tools/support",
+    "phone": ""
+  },
+  "urls": {
+    "privacy_policy_url": "https://keyring.tools/privacy"
+  },
+  "release": {
+    "track": "production",
+    "aab_path": null,
+    "version_codes": [88],
+    "status": "inProgress",
+    "user_fraction": 0.05
+  },
+  "data_safety": {
+    "collected": [
+      {
+        "data_type": "Files and docs",
+        "collected": false,
+        "shared": false,
+        "purpose": ["App functionality"],
+        "optional": true
+      },
+      {
+        "data_type": "Photos",
+        "collected": false,
+        "shared": false,
+        "purpose": ["App functionality"],
+        "optional": true
+      }
+    ]
+  },
+  "media": {
+    "phoneScreenshots": [],
+    "icon": null,
+    "featureGraphic": null
+  }
+}

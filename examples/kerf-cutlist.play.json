@@ -1,0 +1,56 @@
+{
+  "app": {
+    "package_name": "com.kerf.cutlist",
+    "name": "Kerf",
+    "default_locale": "en-US",
+    "locales": [],
+    "category": "TOOLS"
+  },
+  "concept": {
+    "pitch": "A cut list optimiser for a workshop. You enter the sheets or boards you have, with their length, width and grain direction, then the parts you need and how many of each, and the app arranges the parts on the stock and draws the result to scale. The blade kerf is subtracted at every cut, so a plan that fits on paper still fits on the saw, and parts marked as following the grain are never rotated to make the arithmetic easier. The plan lists cuts in the order to make them, rip cuts before crosscuts, and each sheet shows the offcut that survives it and how much of the sheet was used. Measurements are entered in millimetres, or in inches and fractions down to a sixty-fourth, and the two can be mixed. A cut list can be reused with different stock to compare how many sheets each costs. Plans export as a PDF to print or take to the merchant. Everything is computed on the device. Free for three sheets per plan; a one-time purchase removes the limit and adds edge banding allowance and a saved offcut bin.",
+    "features": [
+      "Parts laid out on your stock with the blade kerf subtracted at every cut",
+      "Grain direction respected for parts that need it",
+      "Cuts listed in the order to make them, with offcuts and sheet yield",
+      "Millimetres or inches with fractions to a sixty-fourth, mixable"
+    ],
+    "audience": "woodworkers and cabinetmakers planning sheet goods",
+    "tone": "plain, technical",
+    "changelog": [
+      "Offcut bin: leftovers from a plan can be saved as stock for the next one",
+      "Edge banding allowance subtracted from part sizes before layout",
+      "Cut order now groups rip cuts before crosscuts on each sheet",
+      "Fixed fractional inch entry rounding 7/16 up to 1/2"
+    ]
+  },
+  "contact": {
+    "email": "support@kerf.tools",
+    "website": "https://kerf.tools/support",
+    "phone": "+44 20 7946 0312"
+  },
+  "urls": {
+    "privacy_policy_url": "https://kerf.tools/privacy"
+  },
+  "release": {
+    "track": "alpha",
+    "aab_path": null,
+    "version_codes": [19],
+    "status": "completed"
+  },
+  "data_safety": {
+    "collected": [
+      {
+        "data_type": "Crash logs",
+        "collected": true,
+        "shared": false,
+        "purpose": ["App functionality"],
+        "optional": true
+      }
+    ]
+  },
+  "media": {
+    "phoneScreenshots": [],
+    "icon": null,
+    "featureGraphic": null
+  }
+}

@@ -1,0 +1,70 @@
+{
+  "app": {
+    "package_name": "com.gatekeep.focus",
+    "name": "Gatekeep",
+    "default_locale": "en-US",
+    "locales": [],
+    "category": "PRODUCTIVITY"
+  },
+  "concept": {
+    "pitch": "App blocking with friction you choose in advance. You put apps and websites into a list, then give that list a schedule: weekday mornings until noon, or every evening after ten. When a blocked app is opened during its window a plain screen appears instead, saying which rule stopped it and how long is left. A daily allowance lets a list through for a set number of minutes, counted down in a notification, with the last five minutes announced before it runs out. Strict mode fixes a session so it cannot be ended, the rule cannot be edited and the app cannot be uninstalled until the timer finishes; a softer setting instead asks you to type a forty-character sentence before it lets you past, which is enough of a pause to notice the habit. Usage is read from the system counter and shown per app per day with the number of times each was opened, next to how often a block actually stopped you. It runs on the device with no account. Free for one list and one schedule; a subscription adds unlimited lists, website blocking and strict mode.",
+    "features": [
+      "Lists of apps and websites blocked on a weekday or time-of-day schedule",
+      "Daily allowance counted down in a notification, with a five-minute warning",
+      "Strict mode that holds a session until the timer ends",
+      "Per-app daily usage and open counts, next to how often a block stopped you"
+    ],
+    "audience": "people cutting back on phone use during work and evenings",
+    "tone": "plain, direct",
+    "changelog": [
+      "Website blocking in Chrome and Firefox alongside apps",
+      "Allowance now warns five minutes before the minutes run out",
+      "Typed-sentence prompt as a softer alternative to strict mode",
+      "Fixed a schedule ending an hour late on the day the clocks changed"
+    ]
+  },
+  "contact": {
+    "email": "support@gatekeep.app",
+    "website": "https://gatekeep.app/support",
+    "phone": ""
+  },
+  "urls": {
+    "privacy_policy_url": "https://gatekeep.app/privacy"
+  },
+  "release": {
+    "track": "alpha",
+    "aab_path": null,
+    "version_codes": [29],
+    "status": "completed"
+  },
+  "data_safety": {
+    "collected": [
+      {
+        "data_type": "App interactions",
+        "collected": false,
+        "shared": false,
+        "purpose": ["App functionality"],
+        "optional": false
+      },
+      {
+        "data_type": "Purchase history",
+        "collected": true,
+        "shared": false,
+        "purpose": ["App functionality"],
+        "optional": false
+      },
+      {
+        "data_type": "Crash logs",
+        "collected": true,
+        "shared": false,
+        "purpose": ["App functionality"],
+        "optional": true
+      }
+    ]
+  },
+  "media": {
+    "phoneScreenshots": [],
+    "icon": null,
+    "featureGraphic": null
+  }
+}

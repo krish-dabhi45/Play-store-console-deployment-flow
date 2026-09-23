@@ -1,12 +1,16 @@
-"""Record the real create-app network traffic from your own Chrome, once.
+"""Record real Play Console network traffic from your own Chrome, once — for
+create-app, or for any App-content declaration whose write is not yet wired.
 
-    python -m playconsole.capture
+    python -m playconsole.capture                       # create app
+    python -m playconsole.capture --label advertising_id \
+        --action "open App content -> Advertising ID, make your selection, Save"
 
 Attaches to your running Chrome over ONE raw CDP WebSocket (no nodriver), watches
 only tabs on play.google.com/console, and records every non-GET request plus every
-leafblower call — URL, method, headers, body, status, response body. You click
-"Create app" yourself; the capture stops ~5s after a tab reaches /app/<id>/ (or on
-Ctrl+C) and writes secrets/captures/create_app_<ts>.json.
+leafblower call — URL, method, headers, body, status, response body. You perform the
+action yourself (a declaration save has no create, so recording runs until Ctrl+C);
+create-app stops ~5s after a tab reaches /app/<id>/. Writes
+secrets/captures/<label>_<ts>.json.
 
 Cookie / Authorization / Set-Cookie values — including the Authorization that
 Play Console puts inside the URL's $httpHeaders parameter — are replaced by
@@ -180,7 +184,8 @@ class Recorder:
             await asyncio.wait(set(self._tasks), timeout=10)
 
 
-async def run(cfg: Config, out_dir: Path, max_minutes: float) -> Path:
+async def run(cfg: Config, out_dir: Path, max_minutes: float, label: str = "create_app",
+              action: str | None = None) -> Path:
     cdp = await Cdp.connect(cfg)
     rec = Recorder(cdp)
     cdp.on_event = rec.on_event
@@ -192,13 +197,19 @@ async def run(cfg: Config, out_dir: Path, max_minutes: float) -> Path:
                 if t["type"] == "page" and t["url"].startswith(_CONSOLE_PREFIX)]
         for t in tabs:
             await rec.attach_tab(t["targetId"])
+        todo = action or ("open Create app, fill it in, and click 'Create app'")
         print(f"\nWatching {len(tabs)} Play Console tab(s) (new ones are picked up "
-              f"automatically).\nNow, in Chrome: open Create app, fill it in, and click "
-              f"'Create app'. Ctrl+C to stop early.\n", flush=True)
+              f"automatically).\nNow, in Chrome: {todo}, then press Ctrl+C to stop.\n",
+              flush=True)
 
         deadline = time.monotonic() + max_minutes * 60
+        # Only a create-app capture ends on its own: opening any EXISTING app's page
+        # also fires a leafblower POST then reaches /app/<id>/, which would stop a
+        # declaration capture seconds before its Save is clicked.
+        stop_on_create = label == "create_app"
         while time.monotonic() < deadline and not cdp.closed:
-            if rec.created_at and time.monotonic() - rec.created_at >= _GRACE_AFTER_CREATE:
+            if (stop_on_create and rec.created_at
+                    and time.monotonic() - rec.created_at >= _GRACE_AFTER_CREATE):
                 break
             await asyncio.sleep(0.25)
         if cdp.closed:
@@ -217,7 +228,7 @@ async def run(cfg: Config, out_dir: Path, max_minutes: float) -> Path:
         await cdp.close()
 
     out_dir.mkdir(parents=True, exist_ok=True)
-    path = out_dir / f"create_app_{int(time.time())}.json"
+    path = out_dir / f"{label}_{int(time.time())}.json"
     path.write_text(json.dumps({
         "created_app_id": rec.created_app_id,
         "requests": [rec.entries[k] for k in rec.order],
@@ -232,11 +243,16 @@ def main() -> None:
     p.add_argument("--env", default=".env", help="path to the .env file")
     p.add_argument("--out", default="secrets/captures", help="output directory")
     p.add_argument("--max-minutes", type=float, default=15.0,
-                   help="stop after this long even if no app was created")
+                   help="stop after this long even if you never press Ctrl+C")
+    p.add_argument("--label", default="create_app",
+                   help="names the output file <label>_<ts>.json (e.g. advertising_id)")
+    p.add_argument("--action", default=None,
+                   help="what to do in the console, printed as the instruction (e.g. "
+                        "\"open App content -> Advertising ID, make your selection, Save\")")
     a = p.parse_args()
     cfg = load_config(a.env)
     try:
-        path = asyncio.run(run(cfg, Path(a.out), a.max_minutes))
+        path = asyncio.run(run(cfg, Path(a.out), a.max_minutes, a.label, a.action))
     except CaptureError as e:
         print(f"error: {e}", file=sys.stderr)
         sys.exit(1)

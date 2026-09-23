@@ -27,6 +27,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
+from tests.deploy.conftest import _aab_bytes  # noqa: E402
 from tests.deploy.test_manufacture import DESCRIPTION, GOOD  # noqa: E402
 
 EXAMPLE = ROOT / "examples" / "relay-habit-tracker.play.json"
@@ -76,7 +77,7 @@ def main() -> None:
     threading.Thread(target=httpd.serve_forever, daemon=True).start()
 
     tmp = Path(tempfile.mkdtemp(prefix="llm-smoke-"))
-    (tmp / "app-release.aab").write_bytes(b"not a real bundle")
+    (tmp / "app-release.aab").write_bytes(_aab_bytes())
     raw = json.loads(EXAMPLE.read_text())
     raw["release"]["aab_path"] = str(tmp / "app-release.aab")
     inp = tmp / "input.json"
@@ -120,8 +121,7 @@ def main() -> None:
     assert spec["package_name"] == raw["app"]["package_name"]
     assert spec["details"]["contact_email"] == raw["contact"]["email"]
     assert spec["track"]["track"] == raw["release"]["track"]
-    assert spec["data_safety"]["safety_labels_csv"].splitlines()[0] == (
-        "data_type,collected,shared,purpose,optional")
+    assert spec["data_safety"] is None
 
     print(f"VERIFIED: real CLI over 127.0.0.1:{port} — 2 requests (1 repair round trip), "
           f"streamed answer reassembled, reasoning dropped, spec written to {out.name} "

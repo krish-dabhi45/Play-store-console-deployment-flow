@@ -17,16 +17,56 @@ try:
 except ImportError:  # pragma: no cover
     GoogleAuthError = None  # type: ignore[assignment,misc]
 
+from .listing_text import Finding
+
 TRANSIENT_STATUSES = frozenset({408, 429, 500, 502, 503, 504})
 
 
+class InputBlocked(Exception):
+    """The front gate rejected the input file; no LLM call was made."""
+
+    def __init__(self, findings: list[Finding]):
+        self.findings = findings
+        super().__init__("; ".join(f"{f.field}: {f.message}" for f in findings))
+
+
+class PipelineHalt(Exception):
+    """A stage halted for a human. Reasons are de-duplicated, order kept."""
+
+    def __init__(self, stage: str, reasons: list[str]):
+        self.stage = stage
+        self.reasons = list(dict.fromkeys(reasons))
+        if len(self.reasons) == 1:
+            super().__init__(f"halt at {stage}: {self.reasons[0]}")
+        else:
+            numbered = "\n".join(f"  {i}. {r}" for i, r in enumerate(self.reasons, 1))
+            super().__init__(f"halt at {stage} — {len(self.reasons)} blockers, "
+                             f"fix them in this order:\n{numbered}")
+
+
+class CredentialError(Exception):
+    """The service-account key file is missing, unreadable, or malformed.
+
+    Raised by make_client BEFORE any token refresh, so there is no HttpError or
+    GoogleAuthError for classify() to read; without this class a missing key is
+    NOVEL, which means a traceback from `plan` and a bare exit 1 from `deploy`
+    for every first-time user who has not placed the key yet."""
+
+
 class ErrorClass(str, Enum):
+    # The PRD §12 store-error table: classify() returns one of these six.
     TRANSIENT = "TRANSIENT"
     DATA_REJECTED = "DATA_REJECTED"
     AUTH = "AUTH"
     NOT_FOUND = "NOT_FOUND"
     CONFLICT = "CONFLICT"
     NOVEL = "NOVEL"
+    # Halts that never reached the store, so no exception of Google's exists to
+    # classify. classify() NEVER returns these — apply.py sets them explicitly —
+    # but the ledger needs them: a run that halted locally must still be able to
+    # say why under `status`, and its column only accepts ErrorClass values.
+    VALIDATION = "VALIDATION"     # the local validation gate rejected the spec
+    DECLINED = "DECLINED"         # a human declined an irreversible op at the gate
 
 
 @dataclass
@@ -83,6 +123,11 @@ def classify(exc: BaseException) -> ClassifiedError:
         else:
             error_class = ErrorClass.NOVEL
         return ClassifiedError(error_class, status, field_name, reason, raw, str(exc))
+
+    # a key file that never loaded (missing path, bad JSON, no read permission)
+    # is an auth SETUP problem: same class, same exit 3, as a rejected key.
+    if isinstance(exc, CredentialError):
+        return ClassifiedError(ErrorClass.AUTH, None, None, None, None, str(exc))
 
     # service-account credential failures (RefreshError: key deleted, account
     # not found, clock skew) surface as GoogleAuthError, not HttpError.

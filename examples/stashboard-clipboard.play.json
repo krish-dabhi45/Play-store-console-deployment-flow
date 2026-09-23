@@ -1,0 +1,51 @@
+{
+  "app": {
+    "package_name": "com.stashboard.clip",
+    "name": "Stashboard",
+    "default_locale": "en-US",
+    "locales": [],
+    "category": "PRODUCTIVITY"
+  },
+  "concept": {
+    "pitch": "A clipboard history with rules. Every copy is kept as an entry with its time and the app it came from, and the last 500 are searchable by their text. An entry can be pinned so it is never pushed out, or filed into a list such as addresses or bank details. Rules run on a copy before it is stored: strip the utm_ and fbclid parameters from a URL, convert straight quotes to curly ones, collapse the line breaks out of an address, or discard the copy entirely when it matches a pattern, which is how card numbers and one-time codes are kept out of the history. Snippets work the other way, expanding a short trigger into a saved block of text in any input field. Clearing on a timer removes anything copied more than a set number of minutes ago. The history is stored on the device in an encrypted file and is not synced anywhere. Free for 50 entries and 5 snippets; a one-time purchase raises the history to 500, removes the snippet limit and adds the rule editor.",
+    "features": [
+      "Searchable history of the last 500 copies, with the source app and time",
+      "Rules that rewrite or discard a copy before it is stored",
+      "Pattern-based exclusion for card numbers and one-time codes",
+      "Snippet triggers that expand into saved text in any field"
+    ],
+    "audience": "people who copy and paste all day between apps",
+    "tone": "plain, direct",
+    "changelog": []
+  },
+  "contact": {
+    "email": "support@stashboard.app",
+    "website": "https://stashboard.app/support",
+    "phone": ""
+  },
+  "urls": {
+    "privacy_policy_url": "https://stashboard.app/privacy"
+  },
+  "release": {
+    "track": "internal",
+    "aab_path": null,
+    "version_codes": [1],
+    "status": "draft"
+  },
+  "data_safety": {
+    "collected": [
+      {
+        "data_type": "Other user-generated content",
+        "collected": false,
+        "shared": false,
+        "purpose": ["App functionality"],
+        "optional": false
+      }
+    ]
+  },
+  "media": {
+    "phoneScreenshots": [],
+    "icon": null,
+    "featureGraphic": null
+  }
+}

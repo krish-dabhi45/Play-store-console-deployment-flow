@@ -30,6 +30,18 @@ CREATE TABLE IF NOT EXISTS phases (
   done_at TEXT NOT NULL,
   PRIMARY KEY (run_id, phase)
 );
+CREATE TABLE IF NOT EXISTS image_shas (
+  package TEXT NOT NULL,
+  local_sha TEXT NOT NULL,   -- sha256 of the file on disk that we uploaded
+  remote_sha TEXT NOT NULL,  -- the sha256 Google reported for the stored image
+  seen_at TEXT NOT NULL,
+  PRIMARY KEY (package, local_sha)
+);
+CREATE TABLE IF NOT EXISTS app_ids (
+  package TEXT PRIMARY KEY,
+  app_id TEXT NOT NULL,      -- the numeric Play Console id of the app this flow created
+  created_at TEXT NOT NULL
+);
 CREATE TABLE IF NOT EXISTS ledger (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
   run_id TEXT NOT NULL,
@@ -118,6 +130,61 @@ class RunStateStore:
             row = conn.execute("SELECT 1 FROM phases WHERE run_id = ? AND phase = ?",
                                (run_id, phase)).fetchone()
             return row is not None
+
+    def clear_phases_except(self, run_id: str, keep) -> int:
+        """Forget this run's phases apart from `keep`, returning how many went.
+
+        Used when an edit is abandoned: every op staged inside it is gone from
+        Google, so its "done" marker must go too or the next attempt skips work
+        that was never applied."""
+        keep = tuple(keep)
+        with self._connect() as conn:
+            if keep:
+                holes = ",".join("?" * len(keep))
+                cur = conn.execute(
+                    f"DELETE FROM phases WHERE run_id = ? AND phase NOT IN ({holes})",
+                    (run_id, *keep))
+            else:
+                cur = conn.execute("DELETE FROM phases WHERE run_id = ?", (run_id,))
+            return cur.rowcount
+
+    def record_image_sha(self, package: str, local_sha: str, remote_sha: str) -> None:
+        """Remember that uploading the file with this local sha256 produced an
+        image Google hashes as `remote_sha`.
+
+        Google documents Image.sha256 only as "a sha256 hash of the image", never
+        saying of which bytes, and Play re-encodes some uploads. Comparing the
+        local file's hash to it therefore cannot be assumed correct — so the
+        mapping is learned from the upload response instead of guessed. Where Play
+        does store the bytes verbatim the two are equal and this changes nothing."""
+        with self._connect() as conn:
+            conn.execute("INSERT OR REPLACE INTO image_shas (package, local_sha, remote_sha, "
+                         "seen_at) VALUES (?, ?, ?, ?)", (package, local_sha, remote_sha, _now()))
+
+    def known_image_shas(self, package: str) -> dict[str, str]:
+        """local sha256 -> the sha256 Google reported, for everything uploaded so far."""
+        with self._connect() as conn:
+            rows = conn.execute("SELECT local_sha, remote_sha FROM image_shas WHERE package = ?",
+                                (package,)).fetchall()
+            return {r["local_sha"]: r["remote_sha"] for r in rows}
+
+    def remember_app_id(self, package: str, app_id: str) -> None:
+        """Keep the console id of an app this flow created, keyed by package.
+
+        The console's App-content endpoints address an app by this numeric id and
+        the androidpublisher API never exposes it, so it exists only at the moment
+        the create returns. Kept here, a later run finds the app existing and pushes
+        App content to it with no operator input; forgotten, the app the flow made
+        is unreachable without hand-typing its id."""
+        with self._connect() as conn:
+            conn.execute("INSERT OR REPLACE INTO app_ids (package, app_id, created_at) "
+                         "VALUES (?, ?, ?)", (package, app_id, _now()))
+
+    def app_id_for(self, package: str) -> str | None:
+        with self._connect() as conn:
+            row = conn.execute("SELECT app_id FROM app_ids WHERE package = ?",
+                               (package,)).fetchone()
+            return row["app_id"] if row else None
 
     def mark_status(self, run_id: str, status: str) -> None:
         with self._connect() as conn:

@@ -3,8 +3,8 @@
     python -m playconsole "My App" --package com.me.app [--language en-GB]
     python -m playconsole            # name/package from PLAY_APP_NAME/PLAY_APP_PACKAGE
 
-App content (privacy policy, ads, category, contact, target audience, data
-safety) can be pushed in the same run, or later to an existing app with --app-id:
+App content (privacy policy, ads, advertising ID, category, contact, target
+audience, data safety) can be pushed in the same run, or later to an existing app with --app-id:
 
     python -m playconsole "My App" --package com.me.app --privacy-policy https://… \
         --ads no --category LIFESTYLE --contact-email me@x.com --website https://x.com \
@@ -50,14 +50,17 @@ def main() -> None:
                         "required)")
     p.add_argument("--language", help="default language, e.g. en-US (overrides .env)")
     p.add_argument("--force", action="store_true",
-                   help="skip the local quota guard (5 creates/day, 7-day lockout "
-                        "after a 429); use only if you know the per-account "
+                   help="skip the local quota guard (7-day lockout after a "
+                        "createAppV2 429); use only if you know the per-account "
                         "createAppV2 quota has reset")
     p.add_argument("--env", default=".env", help="path to the .env file")
     c = p.add_argument_group("app content (pushed after create, or to --app-id)")
     c.add_argument("--app-id", help="existing app id: skip the create, only push content")
     c.add_argument("--privacy-policy", metavar="URL")
     c.add_argument("--ads", choices=["yes", "no"], help="does the app contain ads")
+    c.add_argument("--no-advertising-id", action="store_true",
+                   help="advertising ID declaration: neither the app nor its SDKs use it "
+                        "(no com.google.android.gms.permission.AD_ID in the merged manifest)")
     c.add_argument("--category", metavar="NAME",
                    help="store category, e.g. LIFESTYLE, TOOLS, GAME_PUZZLE (see app_content.APP_CATEGORIES)")
     c.add_argument("--contact-email", metavar="EMAIL")
@@ -107,7 +110,7 @@ def main() -> None:
     content = [x for x in (a.privacy_policy, a.ads, a.category, a.contact_email, a.age_bands,
                            a.content_rating) if x] or a.no_data_collection or a.show \
         or a.no_sign_in_required or a.no_financial_features or a.no_health_features \
-        or a.not_government
+        or a.not_government or a.no_advertising_id
     if a.contact_phone or a.website:
         if not a.contact_email:
             print("error: --contact-phone/--website need --contact-email too (they are one "
@@ -208,6 +211,8 @@ def _push_content(cfg, a, app_id: str) -> None:
         steps.append(app_content.write_privacy_policy(cfg, app_id, a.privacy_policy))
     if a.ads:
         steps.append(app_content.write_ads_declaration(cfg, app_id, a.ads == "yes"))
+    if a.no_advertising_id:
+        steps.append(app_content.write_no_advertising_id(cfg, app_id))
     if a.category:
         steps.append(app_content.write_category(cfg, app_id, a.category))
     if a.contact_email:
@@ -235,6 +240,11 @@ def _push_content(cfg, a, app_id: str) -> None:
         state = asyncio.run(app_content.read_app_content(cfg, app_id))
         for k, v in state.__dict__.items():
             print(f"  {k}: {v}", file=sys.stderr)
+        missing = state.needs_attention()
+        if missing:
+            print(f"warning: App content still needs attention: {', '.join(missing)} — "
+                  f"Google requires it of every app, and releases stay blocked until it is set",
+                  file=sys.stderr)
 
 
 if __name__ == "__main__":

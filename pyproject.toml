@@ -1,0 +1,48 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "play-pipeline"
+dynamic = ["version"]
+description = "Google Play Console deployment flow — create the app, App content, store listing and release, from a local dashboard."
+readme = "README.md"
+requires-python = ">=3.10"          # pydantic models use `X | None` annotations at runtime
+dependencies = [
+    "websockets>=13",                # playconsole: CDP client + local relay
+    "pydantic>=2",                   # config and input models
+    "python-dotenv>=1.0",            # .env reading
+    "google-api-python-client>=2.100",  # androidpublisher v3
+    "google-auth>=2.20",             # service-account OAuth2
+    "httpx>=0.27",                   # manufacture: the NVIDIA NIM client
+]
+
+[project.scripts]
+play-pipeline = "play_pipeline.__main__:main"
+
+[tool.setuptools.dynamic]
+version = { attr = "play_pipeline.__version__" }
+
+[tool.setuptools]
+# Listed, not discovered: tests/test_packaging.py fails when a package directory on
+# disk is missing here, so a new subpackage cannot silently drop out of the install.
+packages = [
+    "play_pipeline",
+    "play_pipeline.examples",
+    "deploy",
+    "deploy.dashboard",
+    "deploy.executor",
+    "playconsole",
+]
+py-modules = ["envfile"]
+
+[tool.setuptools.package-dir]
+# The dashboard's "Load example" input stays at examples/ in the repo and installs
+# as play_pipeline/examples/ — one file, no copy.
+"play_pipeline.examples" = "examples"
+
+[tool.setuptools.package-data]
+"play_pipeline" = ["env.example"]
+"play_pipeline.examples" = ["focus-timer.no-aab.play.json"]
+"deploy" = ["resources/*.txt"]
+"deploy.dashboard" = ["static/*", "templates/*"]

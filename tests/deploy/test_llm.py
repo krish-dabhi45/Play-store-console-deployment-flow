@@ -15,7 +15,10 @@ import httpx
 import pytest
 
 from deploy.llm import NvidiaClient, NvidiaError
+from tests.deploy.conftest import _aab_bytes
 from tests.deploy.test_manufacture import EXAMPLE as EXAMPLE_PATH
+
+_AAB = _aab_bytes()
 
 
 def sse(*chunks: dict, done: bool = True) -> bytes:
@@ -255,39 +258,98 @@ def test_finish_reason_stop_is_not_treated_as_truncation():
     assert out == '{"title": "Relay"}'
 
 
+def test_truncation_raises_the_token_cap_and_retries():
+    """A capped reasoning model can truncate with few/zero answer chars (its budget
+    went to dropped reasoning). generate() must double max_tokens and retry, not
+    abort — so the run self-heals instead of a human re-running a minutes-long call."""
+    seen = []
+    cut = sse(content('{"title": "Relay'), {"choices": [{"delta": {}, "finish_reason": "length"}]})
+    whole = sse(content('{"title": "Relay Habit Tracker"}'),
+                {"choices": [{"delta": {}, "finish_reason": "stop"}]})
+
+    def handler(request):
+        seen.append(json.loads(request.content)["max_tokens"])
+        return httpx.Response(200, content=cut if len(seen) == 1 else whole)
+
+    out = generate(client(handler, max_tokens=100), "s", "u")
+    assert out == '{"title": "Relay Habit Tracker"}'
+    assert seen == [100, 200]          # doubled once, then the answer fit
+
+
+def test_truncation_gives_up_after_the_escalation_budget():
+    """When it keeps truncating, generate() escalates a bounded number of times and
+    then raises the original, actionable message — it never loops forever."""
+    seen = []
+    cut = sse(content("aaaa"), {"choices": [{"delta": {}, "finish_reason": "length"}]})
+
+    def handler(request):
+        seen.append(json.loads(request.content)["max_tokens"])
+        return httpx.Response(200, content=cut)
+
+    with pytest.raises(NvidiaError, match=r"output-token limit.*LLM_MAX_TOKENS"):
+        generate(client(handler, max_tokens=100, max_token_escalations=2), "s", "u")
+    assert seen == [100, 200, 400]     # initial + 2 escalations, then it gives up
+
+
+def test_no_token_cap_means_no_escalation_just_the_actionable_error():
+    """With max_tokens unset there is no number to raise, so a truncation is
+    reported once (one call) with the raise-LLM_MAX_TOKENS guidance."""
+    seen = []
+    cut = sse(content("aaaa"), {"choices": [{"delta": {}, "finish_reason": "length"}]})
+
+    def handler(request):
+        seen.append(json.loads(request.content).get("max_tokens"))
+        return httpx.Response(200, content=cut)
+
+    with pytest.raises(NvidiaError, match=r"output-token limit"):
+        generate(client(handler), "s", "u")
+    assert seen == [None]              # exactly one call, no escalation
+
+
 def test_build_llm_client_maps_the_config_onto_the_client():
     from deploy.config import DeployConfig
     from deploy.manufacture import build_llm_client
     cfg = DeployConfig(nvidia_api_key="k-123", nvidia_model="vendor/m",
                        nvidia_base_url="https://nim.example/v1",
-                       llm_temperature_content=0.3, llm_request_timeout=0, llm_max_tokens=4096)
+                       llm_temperature_content=0.3, llm_request_timeout=0, llm_max_tokens=4096,
+                       llm_retry_backoff_seconds=0.5, llm_retry_backoff_cap_seconds=4)
     c = build_llm_client(cfg)
     try:
         assert c._url == "https://nim.example/v1/chat/completions"
         assert (c._api_key, c._model, c._temperature) == ("k-123", "vendor/m", 0.3)
         assert c._max_tokens == 4096 and c._http.timeout.read is None
+        assert (c._retry_backoff, c._retry_backoff_cap) == (0.5, 4)
     finally:
         run(c.aclose())
 
 
 def test_manufacture_cli_reports_an_llm_failure_instead_of_a_traceback(tmp_path, monkeypatch, capsys):
-    """A bad key/model surfaces as NvidiaError; the CLI must print it and exit 2."""
+    """A bad key/model surfaces as NvidiaError inside a node; the CLI prints one
+    MANUFACTURE HALT line and exits 2, writing nothing."""
     import deploy.cli as cli
+    from deploy.config import DeployConfig
     from deploy.llm import NvidiaError as _NvidiaError
 
+    aab = tmp_path / "app-release.aab"
+    aab.write_bytes(_AAB)
+    raw = json.loads(EXAMPLE_PATH.read_text())
+    raw["release"]["aab_path"] = str(aab)
     inp = tmp_path / "in.json"
-    inp.write_text((EXAMPLE_PATH).read_text())
+    inp.write_text(json.dumps(raw))
 
-    def boom(cfg, parsed_input):
-        raise _NvidiaError("NVIDIA 401: b'{\"detail\":\"invalid api key\"}'")
-    monkeypatch.setattr(cli, "load_config", lambda env: __import__(
-        "deploy.config", fromlist=["DeployConfig"]).DeployConfig())
-    monkeypatch.setattr("deploy.manufacture.manufacture", boom)
+    class Boom:
+        async def generate(self, *a, **k):
+            raise _NvidiaError("NVIDIA 401: b'{\"detail\":\"invalid api key\"}'")
+
+        async def aclose(self):
+            pass
+    monkeypatch.setattr(cli, "load_config", lambda env: DeployConfig())
+    monkeypatch.setattr("deploy.manufacture.build_llm_client", lambda cfg: Boom())
     out = tmp_path / "spec.json"
     code = cli.main(["manufacture", "--input", str(inp), "--out", str(out)])
     err = capsys.readouterr().err
     assert code == 2 and not out.exists()
-    assert err.startswith("error: LLM:") and "invalid api key" in err
+    assert "MANUFACTURE HALT: LLM call failed: NVIDIA 401" in err and "invalid api key" in err
 
 
 # ------------------------------------------------------------------ rate limit (40 RPM)
@@ -431,7 +493,7 @@ def test_manufacture_runs_end_to_end_on_the_real_client(tmp_path):
     from tests.deploy.test_manufacture import DESCRIPTION, EXAMPLE, GOOD
 
     aab = tmp_path / "app-release.aab"
-    aab.write_bytes(b"aab")
+    aab.write_bytes(_AAB)
     raw = json.loads(EXAMPLE.read_text())
     raw["release"]["aab_path"] = str(aab)
     inp = PlayInput.model_validate(raw)

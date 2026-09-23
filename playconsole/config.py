@@ -30,9 +30,9 @@ class Config(BaseModel):
     create_timeout: float = 60.0            # createAppV2 + signing + integrity
     ready_timeout: float = 30.0             # after create, poll GET apps/<id>/setup until 200
 
-    # --- createAppV2 quota guard. Only the log's PATH is configurable: the two
-    # rules (5 creates/day, 7-day lockout after a 429) are constants in
-    # quota_guard.py, because they model a limit Google enforces per account. ---
+    # --- createAppV2 quota guard. Only the log's PATH is configurable: the rule
+    # (7-day lockout after a 429) is a constant in quota_guard.py, because it
+    # models a limit Google enforces per account. ---
     create_history_file: str = "secrets/create_history.json"  # local outcome log
 
     # --- the app to create (so a filled .env needs no CLI args) ---

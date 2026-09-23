@@ -1,0 +1,74 @@
+{
+  "app": {
+    "package_name": "com.overlap.timezones",
+    "name": "Overlap",
+    "default_locale": "en-US",
+    "locales": [
+      "es-ES",
+      "pt-BR"
+    ],
+    "category": "PRODUCTIVITY"
+  },
+  "concept": {
+    "pitch": "Finding an hour that works for people in four countries. You add each person with their city and the hours they work, and the screen draws one row per person across a 24-hour ruler, shaded for working hours, edges for early and late, and dark where it is the middle of the night. A band down the ruler marks the hours everyone is awake, and the count at the top says how many people a given hour actually suits, so a 7am for one person is visible as the cost of the slot rather than hidden. Dragging the band picks a time and writes out a line giving that moment in every person's local clock and date, ready to paste into a message; the slot also exports as an .ics file that opens in any calendar. Daylight saving is applied per city on its own changeover date, so a meeting booked in March does not drift for half the group. Free for four people and three saved groups; a one-time purchase removes both limits and adds a home screen widget of a saved group's current times.",
+    "features": [
+      "One row per person on a 24-hour ruler, shaded by their working hours",
+      "Overlap band with a count of how many people each hour suits",
+      "A paste-ready line giving the chosen time in every local clock and date",
+      "Per-city daylight saving applied on each country's own changeover date"
+    ],
+    "audience": "distributed teams and anyone booking across time zones",
+    "tone": "plain, direct",
+    "changelog": [
+      "Export a chosen slot as an .ics file",
+      "Per-person working hours instead of one range applied to everyone",
+      "Home screen widget showing the current local time for a saved group",
+      "Brazilian Portuguese and Spanish translations",
+      "Fixed cities on half-hour offsets being drawn on the wrong ruler mark"
+    ]
+  },
+  "contact": {
+    "email": "support@overlap.team",
+    "website": "https://overlap.team/support",
+    "phone": ""
+  },
+  "urls": {
+    "privacy_policy_url": "https://overlap.team/privacy"
+  },
+  "release": {
+    "track": "production",
+    "aab_path": null,
+    "version_codes": [
+      96
+    ],
+    "status": "inProgress",
+    "user_fraction": 0.1
+  },
+  "data_safety": {
+    "collected": [
+      {
+        "data_type": "Calendar events",
+        "collected": false,
+        "shared": false,
+        "purpose": [
+          "App functionality"
+        ],
+        "optional": true
+      },
+      {
+        "data_type": "Crash logs",
+        "collected": true,
+        "shared": false,
+        "purpose": [
+          "App functionality"
+        ],
+        "optional": false
+      }
+    ]
+  },
+  "media": {
+    "phoneScreenshots": [],
+    "icon": null,
+    "featureGraphic": null
+  }
+}
