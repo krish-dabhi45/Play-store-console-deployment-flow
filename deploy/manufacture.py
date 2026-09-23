@@ -14,6 +14,7 @@ pipeline on the path.
 from __future__ import annotations
 
 import asyncio
+import re
 from pathlib import Path
 
 from pydantic import ValidationError as PydanticError
@@ -24,12 +25,19 @@ from .data_safety import DataSafetyError
 from .errors import PipelineHalt
 from .listing_text import (
     Finding,
+    check_ai_residue,
     check_banned_words,
     check_budget_use,
     check_char_limit,
     check_curse_words,
+    check_deceptive_claims,
+    check_generic_copy,
+    check_invented_audience,
+    check_lines_traceable,
+    content_roots,
     fit_text_to_char_limit,
     run_agent,
+    strip_markdown,
 )
 from .llm import NvidiaClient, NvidiaError
 from .spec import (
@@ -55,32 +63,46 @@ FULL_DESCRIPTION_MIN = 700                          # of 4000
 # The answer keys are "description" / "whatsNew", not Play's "fullDescription" / "releaseNotes", on purpose: listing_text.parse_json scrubs every string and
 # keeps line breaks ONLY for keys in MULTILINE_FIELDS ({description, whatsNew}).
 
-PLAY_CONTENT = f"""You are a Google Play store listing copywriter. You write one Google Play store listing in JSON, from the supplied app description, in the language of the given locale.
+PLAY_CONTENT = f"""You write one Google Play store listing as JSON, in the language of the given locale, from the app input the user supplies. It is the text people read in Play search results and on the store page, and the text Play search indexes. Write it for them: what the app does and what they get from it, in plain words. Every line must be true of this app and no other.
 
-CORE DIRECTIVES
-1.  **Input is Absolute Truth:** Every factual claim - features, pricing, permissions, compatibility - comes strictly from the provided input. Never invent a feature, an integration, a platform, a price, an award, a rating or a download count.
-2.  **Hard Limits:** Google Play Console rejects anything over these caps:
-    *   `title`: {TITLE_MIN}-{TITLE_MAX} characters.
-    *   `shortDescription`: {SHORT_DESCRIPTION_MIN}-{SHORT_DESCRIPTION_MAX} characters.
-    *   `description`: {FULL_DESCRIPTION_MIN}-{FULL_DESCRIPTION_MAX} characters.
-    *   `whatsNew`: at most {RELEASE_NOTES_MAX} characters, and only when a changelog is supplied.
-3.  **Play Metadata Policy:** The title contains no ranking, price or promotional term (best, top, #1, popular, new, free, sale, discount, cash back, 10% off, limited time, editor's choice, app of the year), no ALL CAPS unless it is the app's registered name, no repeated special characters (!!, **) and no emoji. No emoji anywhere. No keyword lists or repeated keywords, and no unattributed or anonymous user testimonials - Play treats them as spam.
-4.  **No Vague Language:** Banned words: seamless, effortless, elevate, unleash, unlock, empower, revolutionary, game-changer, cutting-edge, state-of-the-art, robust, powerful, intuitive. Name the actual behaviour instead of praising it.
-5.  **JSON Output Only:** Return ONLY a valid JSON object. No preamble, no markdown, no trailing text.
+SOURCE
+1. Every fact comes from the input: features, prices, limits, platforms, integrations. Never invent a feature, integration, platform, price, award, rating, user count or testimonial, and never name a group of people or a setting the input does not name (students, professionals, teams, study, school, office).
 
-FIELD REQUIREMENTS
-*   **title:** The app's name and the strongest search term a user would actually type, readable as a phrase - "Relay: Habit Tracker", not "Habit, Streak, Tracker".
-*   **shortDescription:** One sentence with the single strongest concrete benefit from the input. No price, no call to action.
-*   **description:** An opening paragraph stating what the app does and for whom, then one line per real feature from the input, each starting with "- ", then a closing line naming the audience. Front-load the first sentence.
-*   **whatsNew:** Written only from the supplied changelog lines, one "- " line per change. Empty string when no changelog is supplied.
+LENGTH (Play Console rejects text over the caps; the minimums are ours, because unused characters are search text given away)
+2. title: {TITLE_MIN}-{TITLE_MAX} characters.
+3. shortDescription: {SHORT_DESCRIPTION_MIN}-{SHORT_DESCRIPTION_MAX} characters.
+4. description: {FULL_DESCRIPTION_MIN}-{FULL_DESCRIPTION_MAX} characters.
+5. whatsNew: at most {RELEASE_NOTES_MAX} characters, and only when a changelog is supplied; otherwise an empty string.
 
-VALIDATION CHECKLIST
-*   Every claim traceable to a line of the input.
-*   No banned filler words, no promo terms or emoji in the title.
-*   ASCII punctuation only (-, ", ').
-*   JSON parses without error.
+TITLE (Play metadata policy)
+6. The app's registered name plus the words a user would type to find this kind of app, readable as a phrase, like "Relay: Habit Tracker" and not "Habit, Streak, Tracker". It says what the app does.
+7. No ranking, price or promotional term (best, top, #1, popular, new, free, no ads, sale, discount, cash back, 10% off, limited time, editor's choice, app of the year). No word used twice: the 30 characters hold the most search words when none repeats. No emoji or emoticons, no repeated special characters (!!, ??), no ALL CAPS unless the registered name is written that way.
 
-OUTPUT SCHEMA
+SHORT DESCRIPTION
+8. One sentence: the app's core purpose and its biggest concrete benefit, from the input, in simple words. Use at least one of the title's search words in it. No price, no call to action.
+
+DESCRIPTION
+9. First sentence: what the app does and for whom, using at least one of the title's search words. Do not repeat the shortDescription sentence anywhere in the description.
+10. Then one line per real feature, each starting with "- " and naming the behaviour in the input's own words: what the user does and what the app does in return. When the input names an audience, end with one line saying who the app is for, in the input's words; when it names none, end with the last feature line.
+11. Everyday sentences, not a keyword list, and no word repeated to rank: Play rejects repetitive or unrelated keywords.
+12. No rank or superiority claim: #1, number one, best ever, top-rated, award-winning, most popular, world's first, millions of users.
+
+WHATSNEW
+13. One "- " line per supplied changelog entry, written from that entry's words only.
+
+NO GENERIC COPY
+14. Banned words: seamless, effortless, elevate, unleash, unlock, empower, revolutionary, game-changer, cutting-edge, state-of-the-art, robust, powerful, intuitive.
+15. Generic phrases, true of any app: easy to use, user-friendly, all-in-one, everything you need, stay organized, boost your productivity, take control, like never before, must-have, perfect for everyone, download now, install now, try it now, join millions. Name the actual behaviour instead.
+
+NO AI RESIDUE (copy with any of these is rejected as AI-generated and sent back for a rewrite)
+16. No dash between words or clauses: no em dash, no spaced en dash, no double hyphen, no spaced hyphen. Use a comma, colon, full stop or parentheses. A hyphen belongs only inside a word (one-time) and as the "- " that starts a line.
+17. Plain text only: no asterisks for bold or bullets, no "#" headings, no backticks, no bracketed link syntax. Play shows them as literal characters.
+18. No placeholder in square or curly brackets, no TODO, no chatbot phrasing (Certainly!, Here is your listing).
+19. Stock phrases: delve, look no further, to the next level, a testament to, embark on, harness the power, in the realm of, at your fingertips, treasure trove, fast-paced world, whether you're a.
+20. No emoji anywhere.
+
+OUTPUT
+21. Return only one JSON object with exactly these keys, with no text before or after it and no code fences:
 {{"title": "", "shortDescription": "", "description": "", "whatsNew": ""}}"""
 
 _FIELDS = {"title": TITLE_MAX, "shortDescription": SHORT_DESCRIPTION_MAX,
@@ -92,9 +114,9 @@ _TRIMMABLE = ("shortDescription", "description", "whatsNew")  # prose; the title
 
 def build_user(inp: PlayInput, locale: str) -> str:
     c = inp.concept
-    lines = [f"Locale: {locale} - write every field in this locale's language."]
+    lines = [f"Locale: {locale}. Write every field in this locale's language."]
     if inp.app.name.strip():
-        lines.append(f"The app's registered name is '{inp.app.name.strip()}' - the title must "
+        lines.append(f"The app's registered name is '{inp.app.name.strip()}'. The title must "
                      f"contain it; add the strongest search term a user would actually type.")
     lines.append(f"App pitch: {c.pitch}")
     # Only fields the input carries: an empty "Features:" line tells the model the
@@ -108,17 +130,25 @@ def build_user(inp: PlayInput, locale: str) -> str:
         lines.append("Changes in this version (write whatsNew from exactly these, no invented "
                      "items): " + "; ".join(changelog))
     else:
-        lines.append("First release with no changelog - leave whatsNew empty.")
+        lines.append("First release with no changelog: leave whatsNew empty.")
     return "\n".join(lines)
 
 
-def validate_listing(data, inp: PlayInput) -> tuple[dict, list[Finding]]:
-    """The repair loop's gate. Deterministic fixes first (only trims prose, never
-    invents); everything else becomes a Finding fed back to the model."""
+def _english(locale: str) -> bool:
+    return locale.lower().split("-")[0] == "en"
+
+
+def _normalized(text: str) -> str:
+    return " ".join(re.findall(r"[a-z0-9]+", text.lower()))
+
+
+def validate_listing(data, inp: PlayInput, locale: str | None = None) -> tuple[dict, list[Finding]]:
+    """The repair loop's gate. Deterministic fixes first (strip markdown, trim prose:
+    never a new word); everything else becomes a Finding fed back to the model."""
     if not isinstance(data, dict):
         return {}, [Finding("listing", "not_object", "expected a JSON object")]
     findings: list[Finding] = []
-    data = {k: data.get(k) if isinstance(data.get(k), str) else "" for k in _FIELDS}
+    data = {k: strip_markdown(data[k]) if isinstance(data.get(k), str) else "" for k in _FIELDS}
 
     for key in ("title", "shortDescription", "description"):
         if not data[key].strip():
@@ -126,10 +156,10 @@ def validate_listing(data, inp: PlayInput) -> tuple[dict, list[Finding]]:
     has_changelog = any(x.strip() for x in inp.concept.changelog)
     if has_changelog and not data["whatsNew"].strip():
         findings.append(Finding("listing.whatsNew", "missing",
-                                "whatsNew is required - write it from the supplied changelog"))
+                                "whatsNew is required: write it from the supplied changelog"))
     if not has_changelog and data["whatsNew"].strip():
         findings.append(Finding("listing.whatsNew", "invented",
-                                "no changelog was supplied - whatsNew must be an empty string"))
+                                "no changelog was supplied, so whatsNew must be an empty string"))
 
     trimmed: dict[str, int] = {}          # field -> length the model wrote, before the cut
     for key in _TRIMMABLE:
@@ -143,6 +173,10 @@ def validate_listing(data, inp: PlayInput) -> tuple[dict, list[Finding]]:
         findings += check_char_limit(field, data[key], cap)
         findings += check_curse_words(field, data[key])
         findings += check_banned_words(field, data[key])
+        findings += check_ai_residue(field, data[key])
+        findings += check_generic_copy(field, data[key])
+        if key != "title":                        # the title has title_rules' promo list
+            findings += check_deceptive_claims(field, data[key])
         if key in _FLOORS and data[key].strip():
             floor = _FLOORS[key]
             if key not in trimmed:
@@ -151,13 +185,45 @@ def validate_listing(data, inp: PlayInput) -> tuple[dict, list[Finding]]:
                 findings.append(Finding(
                     field, "trimmed_below_floor",
                     f"{trimmed[key]} chars was over the {cap} cap, and trimming it at a sentence "
-                    f"or word boundary left only {len(data[key])} - under the {floor} minimum. "
+                    f"or word boundary left only {len(data[key])}, under the {floor} minimum. "
                     f"Write it between {floor} and {cap} characters so nothing is cut"))
     brand = inp.app.name.strip()
     if brand and data["title"].strip() and brand.lower() not in data["title"].lower():
         findings.append(Finding("listing.title", "name_missing",
                                 f"the title must contain the app's registered name {brand!r}"))
     findings += [Finding("listing.title", e.code, e.message) for e in title_rules(data["title"], brand)]
+
+    short, desc = data["shortDescription"], data["description"]
+    if _normalized(short) and _normalized(short) in _normalized(desc):
+        findings.append(Finding("listing.description", "repeats_short_description",
+                                "the description repeats the shortDescription sentence; Play's store "
+                                "listing guidance says not to. Open with a different sentence"))
+
+    # Word-matching checks: root() and the stopword list are English, and the input
+    # is written in the default locale's language, so they run only when both are English.
+    locale = locale or inp.app.default_locale
+    if _english(locale) and _english(inp.app.default_locale):
+        c = inp.concept
+        said = " ".join([inp.app.name, c.pitch, *c.features, c.audience, *c.changelog])
+        for key in ("title", "shortDescription", "description", "whatsNew"):
+            findings += check_invented_audience(f"listing.{key}", data[key], said)
+        findings += check_lines_traceable(
+            "listing.description", desc,
+            content_roots(" ".join([c.pitch, *c.features, c.audience, *c.changelog])))
+        findings += check_lines_traceable("listing.whatsNew", data["whatsNew"],
+                                          content_roots(" ".join(c.changelog)))
+        # The title's search term (its words beyond the registered name) must recur in
+        # the short description and the description's first sentence, so the listing
+        # "reinforces what your app is about" (Play search guidance, answer/4448378).
+        term = content_roots(data["title"]) - content_roots(brand)
+        first = re.split(r"(?<=[.!?])\s+", desc.strip(), maxsplit=1)[0] if desc.strip() else ""
+        for key, text in (("shortDescription", short), ("description", first)):
+            if term and text.strip() and not content_roots(text) & term:
+                where = "the shortDescription" if key == "shortDescription" else "the description's first sentence"
+                findings.append(Finding(
+                    f"listing.{key}", "search_term_missing",
+                    f"{where} uses none of the title's search words ({', '.join(sorted(term))}); "
+                    f"repeat the main one so the listing reinforces what the app is about"))
     return data, findings
 
 
@@ -165,7 +231,7 @@ async def content_node(client, cfg: DeployConfig, inp: PlayInput, locale: str) -
     """One locale's listing: {"content": {...}} or {"findings": [...]}, never a default."""
     value, feedback = await run_agent(
         client, f"play_content[{locale}]", PLAY_CONTENT, build_user(inp, locale),
-        cfg.llm_temperature_content, cfg.llm_max_attempts, lambda d: validate_listing(d, inp))
+        cfg.llm_temperature_content, cfg.llm_max_attempts, lambda d: validate_listing(d, inp, locale))
     if value is None:
         return {"findings": [Finding(f"listing[{locale}]", "repair_exhausted", feedback or "")]}
     return {"content": value}

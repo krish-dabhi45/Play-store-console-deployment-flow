@@ -29,7 +29,7 @@ def stages(cfg, tmp_path, monkeypatch):
     calls, codes = [], {}
 
     monkeypatch.setattr(cli, "load_config", lambda env: cfg)
-    monkeypatch.setattr(cli, "load_input", lambda path, c: INPUT)
+    monkeypatch.setattr(cli, "load_input", lambda path, c, **kw: INPUT)
 
     def app(c, env, inp):
         calls.append(("app", inp.app.package_name))
@@ -121,7 +121,8 @@ def test_the_first_non_zero_stops_the_sequence(stages, capsys, failing, code, ra
 def test_a_blocked_input_stops_before_the_irreversible_create(stages, monkeypatch, capsys):
     from deploy.listing_text import Finding
 
-    def blocked(path, c):
+    def blocked(path, c, *, full_run=False):
+        assert full_run, "run must check what the app stage needs (privacy policy) up front"
         raise cli.InputBlocked([Finding("release.aab_path", "missing", "no such file")])
 
     monkeypatch.setattr(cli, "load_input", blocked)
@@ -212,6 +213,28 @@ def test_content_args_maps_the_input_to_playconsole_flags():
     assert all(f in s for f in ("--no-sign-in-required", "--no-financial-features",
                                 "--no-health-features", "--not-government"))
     assert "--content-rating dev@acme.com" in s
+
+
+def _with_aab(inp, path, manifest: bytes, **app_content):
+    import zipfile
+    with zipfile.ZipFile(path, "w") as z:
+        z.writestr("BundleConfig.pb", b"\x00")
+        z.writestr("base/manifest/AndroidManifest.xml", manifest)
+    return inp.model_copy(update={
+        "release": inp.release.model_copy(update={"aab_path": str(path)}),
+        "app_content": inp.app_content.model_copy(update=app_content)})
+
+
+def test_advertising_id_no_is_sent_only_when_the_bundle_does_not_declare_it(tmp_path):
+    without = _with_aab(_content_input(), tmp_path / "a.aab", b"\x00android.permission.INTERNET")
+    assert "--no-advertising-id" in cli._content_args(without)
+    with_ad_id = _with_aab(_content_input(), tmp_path / "b.aab",
+                           b"\x00com.google.android.gms.permission.AD_ID")
+    assert "--no-advertising-id" not in cli._content_args(with_ad_id)
+    # No bundle and no answer: nothing is guessed.
+    assert "--no-advertising-id" not in cli._content_args(_content_input())
+    # An explicit answer wins over no bundle.
+    assert "--no-advertising-id" in cli._content_args(_content_input(uses_advertising_id=False))
 
 
 def test_data_safety_is_answered_no_by_default_even_with_collected_notes():

@@ -94,6 +94,24 @@ def test_access_financial_health_requests_match_capture():
     assert g["body"] == {"1": {"1": REF, "2": 10}, "2": [{"1": 78, "9": {"1": False}}], "5": False}
 
 
+def test_advertising_id_request_matches_capture():
+    """Captured from the console's Save ('No') on 2026-09-23, read back as submitted."""
+    name, c = ac.write_no_advertising_id(CFG, APP)
+    assert c["url"].endswith(f"/apps/{APP}/declarations/POLICY_DECLARATION_ID_ADVERTISING_ID")
+    assert c["query"] == "&%24httpMethod=PATCH"
+    assert c["body"] == {"1": {"1": REF, "2": 6}, "2": [{"1": 66, "9": {"1": False}}], "5": False}
+
+
+def test_needs_attention_names_the_required_items_still_unset():
+    base = dict(ads=None, category=None, contact_email=None, contact_phone=None,
+                contact_website=None, target_age_bands=[], data_safety_declared=True,
+                content_rating=None)
+    assert ac.AppContent(privacy_policy_url=None, **base).needs_attention() == [
+        "privacy policy", "advertising ID declaration"]
+    assert ac.AppContent(privacy_policy_url="https://x.com/p", advertising_id_declared=True,
+                         **base).needs_attention() == []
+
+
 def test_validation_refuses_while_building_the_request():
     """write_* validates as it builds, so a bad value raises before push_all is
     ever reached — there is nothing to send."""
@@ -253,7 +271,7 @@ def test_delete_requires_matching_package_and_sends_deleteV2():
         ac.console_rpc = orig
 
 
-def test_read_app_content_parses_the_five_responses():
+def test_read_app_content_parses_the_responses():
     responses = [
         (200, '{"1":{"1":"t","2":"CkcKRWh0dHBzOi8vbWl0dGFsdmFnYWRpeWFwb2xpY3kuYmxvZ3Nwb3QuY29tLzIwMjYvMDYvcHJpdmFjeS1wb2xpY3kuaHRtbA=="}}'),
         (200, '{"1":{"1":"t","2":"CAE="}}'),
@@ -261,12 +279,16 @@ def test_read_app_content_parses_the_five_responses():
         (200, '{"1":{"1":"t","2":"ChIIBRIMCKHUr9UGENiIqv8BSgA="}}'),
         (200, '{"1":{"1":{"1":"7882276190389985202"},"2":{"1":"' + APP + '"}},"3":{"1":9},"4":{"1":"a@b.co","3":"https://b.co"},"5":1}'),
         (200, '{"1":[{"1":{"1":"1"},"10":[{"1":4,"3":61,"4":"All ages"},{"1":5,"3":1,"4":"Everyone"},{"1":6,"3":101,"4":"PEGI 3"},{"1":2,"3":21,"4":"Rated for 3+"},{"1":1,"3":81,"4":"Rated for 3+","6":["RU"]}]}],"3":1}'),
+        # Advertising ID (declaration 6), shaped as the live read-back after its Save:
+        # {1: {1: question 66, 2: {submit time}, 9: answer}}.
+        (200, '{"1":{"1":"t","2":"ChQIQhIMCJ3zzdUGEJjBnL4CSgA="}}'),
     ]
     async def fake_rpc(cfg, cs, **kw):
         assert [c["url"].rsplit("/", 1)[-1] for c in cs] == [
             "privacyPolicy:startupData", "adsDeclaration:startupData",
             "targetAudienceContent:startupData", "policyDeclarations:startupData", "storesettings",
-            "filledQuestionnaireOverviews"]
+            "filledQuestionnaireOverviews", "policyDeclarations:startupData"]
+        assert cs[3]["body"]["13"]["2"] == 3 and cs[6]["body"]["13"]["2"] == 6
         return responses
     orig = ac.console_rpc; ac.console_rpc = fake_rpc
     try:
@@ -278,6 +300,7 @@ def test_read_app_content_parses_the_five_responses():
     assert (st.contact_email, st.contact_phone, st.contact_website) == ("a@b.co", None, "https://b.co")
     assert st.target_age_bands == ["18_PLUS"] and st.data_safety_declared is True
     assert st.content_rating == "All ages / Everyone / PEGI 3 / Rated for 3+"
+    assert st.advertising_id_declared is True
 
 
 if __name__ == "__main__":

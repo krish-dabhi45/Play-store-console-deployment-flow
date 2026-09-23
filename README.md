@@ -293,7 +293,8 @@ feature graphic).
 
 **Console-only — the API has no field for these** (checked against the discovery doc):
 app category, privacy policy URL, content rating (IARC), target audience, ads
-declaration. Set them once in Play Console; production publishing is blocked without them.
+declaration, advertising ID declaration. The `app` stage of `run` pushes them through the
+console's own endpoints (GUIDE §5.2a); production publishing is blocked without them.
 
 Exit codes: 0 ok/noop · 2 validation/data halt · 3 auth/not-found · 4 declined · 1 unexpected.
 Tests: `python -m pytest tests/deploy` (offline). Live dry run (never commits):

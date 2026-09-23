@@ -93,6 +93,27 @@ def image_findings(image_type: str, path: str, field: str | None = None) -> list
     return out
 
 
+# The permission Play's Advertising ID declaration is about. SDKs that read the ID
+# (Play Services ads / measurement, most attribution SDKs) merge it into the app's
+# manifest on their own, so the bundle's merged manifests are the ground truth, not
+# the app's source manifest. The bundle stores manifests as protobuf XML, where the
+# permission name is a plain UTF-8 string.
+_AD_ID_PERMISSION = b"com.google.android.gms.permission.AD_ID"
+
+
+def bundle_uses_advertising_id(path: str) -> bool | None:
+    """True when any module's manifest in the bundle declares the AD_ID permission,
+    False when none does, None when the bundle cannot be read."""
+    try:
+        with zipfile.ZipFile(path) as z:
+            manifests = [n for n in z.namelist() if n.endswith("/manifest/AndroidManifest.xml")]
+            if not manifests:
+                return None
+            return any(_AD_ID_PERMISSION in z.read(n) for n in manifests)
+    except (zipfile.BadZipFile, OSError):
+        return None
+
+
 def bundle_findings(path: str, field: str = "release.aab_path") -> list[Finding]:
     """Existence is not enough: any file renamed .aab used to pass, and the mistake
     then cost a full upload before Google rejected it."""

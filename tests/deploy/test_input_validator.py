@@ -278,3 +278,56 @@ def test_pattern_errors_are_explained_not_shown_as_regex(raw):
     with pytest.raises(InputBlocked) as e:
         validate_input(raw, DeployConfig())
     assert {f.field: f.message for f in e.value.findings}["concept.pitch"] == "is required"
+
+
+# --------------------------------------------- App content a full run requires
+
+def _aab_with_manifest(path, manifest: bytes) -> str:
+    import zipfile
+    with zipfile.ZipFile(path, "w") as z:
+        z.writestr("BundleConfig.pb", b"\x00placeholder")
+        z.writestr("base/manifest/AndroidManifest.xml", manifest)
+    return str(path)
+
+
+_AD_ID = b"\x12\x27com.google.android.gms.permission.AD_ID"
+
+
+def test_a_full_run_requires_a_privacy_policy_but_manufacture_does_not(raw):
+    raw["urls"]["privacy_policy_url"] = ""
+    assert validate_input(raw, DeployConfig())                  # listing-only stays legal
+    with pytest.raises(InputBlocked) as e:
+        validate_input(raw, DeployConfig(), full_run=True)
+    assert {f.code: f.field for f in e.value.findings} == {"privacy.missing": "urls.privacy_policy_url"}
+
+
+def test_a_full_run_refuses_a_privacy_policy_that_is_not_a_url(raw):
+    raw["urls"]["privacy_policy_url"] = "relay.app/privacy"
+    with pytest.raises(InputBlocked) as e:
+        validate_input(raw, DeployConfig(), full_run=True)
+    assert {f.code for f in e.value.findings} == {"privacy.not_a_url"}
+
+
+def test_the_missing_privacy_policy_is_reported_with_the_schema_errors(raw):
+    """One validation reports every problem: a schema error must not hide it."""
+    raw["urls"]["privacy_policy_url"] = ""
+    raw["app"]["unknown"] = "x"
+    with pytest.raises(InputBlocked) as e:
+        validate_input(raw, DeployConfig(), full_run=True)
+    assert {f.code for f in e.value.findings} == {"schema", "privacy.missing"}
+
+
+def test_advertising_id_is_read_from_the_bundle(tmp_path, raw):
+    from deploy.input_validator import advertising_id_use
+    raw["release"]["aab_path"] = _aab_with_manifest(tmp_path / "no.aab", b"\x00android.permission.INTERNET")
+    assert advertising_id_use(validate_input(raw, DeployConfig())) is False
+    raw["release"]["aab_path"] = _aab_with_manifest(tmp_path / "yes.aab", _AD_ID)
+    assert advertising_id_use(validate_input(raw, DeployConfig())) is True
+    raw["release"]["aab_path"] = None
+    assert advertising_id_use(validate_input(raw, DeployConfig())) is None
+
+
+def test_declaring_no_advertising_id_against_a_bundle_that_has_it_is_blocked(tmp_path, raw):
+    raw["release"]["aab_path"] = _aab_with_manifest(tmp_path / "yes.aab", _AD_ID)
+    raw["app_content"] = {**(raw.get("app_content") or {}), "uses_advertising_id": False}
+    assert blocked(raw) == {"ad_id.contradicts_bundle": "app_content.uses_advertising_id"}

@@ -208,7 +208,7 @@ class Handler(BaseHTTPRequestHandler):
         raw = self._body().get("input", {})
         try:
             cfg = load_config(_env_path())
-            validate_input(raw, cfg)
+            validate_input(raw, cfg, full_run=True)
             self._json(200, {"ok": True})
         except InputBlocked as e:
             self._json(200, {"ok": False, "findings": [
@@ -219,7 +219,7 @@ class Handler(BaseHTTPRequestHandler):
         raw = body.get("input", {})
         try:
             cfg = load_config(_env_path())
-            inp = validate_input(raw, cfg)
+            inp = validate_input(raw, cfg, full_run=True)
         except InputBlocked as e:
             return self._json(200, {"ok": False, "findings": [
                 {"field": f.field, "code": f.code, "message": f.message} for f in e.findings]})

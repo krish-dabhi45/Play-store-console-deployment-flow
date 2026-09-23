@@ -203,8 +203,13 @@ async def run(cfg: Config, out_dir: Path, max_minutes: float, label: str = "crea
               flush=True)
 
         deadline = time.monotonic() + max_minutes * 60
+        # Only a create-app capture ends on its own: opening any EXISTING app's page
+        # also fires a leafblower POST then reaches /app/<id>/, which would stop a
+        # declaration capture seconds before its Save is clicked.
+        stop_on_create = label == "create_app"
         while time.monotonic() < deadline and not cdp.closed:
-            if rec.created_at and time.monotonic() - rec.created_at >= _GRACE_AFTER_CREATE:
+            if (stop_on_create and rec.created_at
+                    and time.monotonic() - rec.created_at >= _GRACE_AFTER_CREATE):
                 break
             await asyncio.sleep(0.25)
         if cdp.closed:

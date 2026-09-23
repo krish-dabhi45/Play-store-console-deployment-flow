@@ -193,6 +193,11 @@ class InputAppContent(_In):
     below (only that was captured), so setting one True means "the app HAS this" and
     the flow leaves it for you to fill in the console rather than sending a guess."""
     contains_ads: bool = True                # --ads yes | no (default: the app shows ads)
+    # Advertising ID declaration. None (default) = read it from release.aab_path: "No"
+    # (--no-advertising-id) is sent when no manifest in the bundle declares
+    # com.google.android.gms.permission.AD_ID. True = the app uses it; only the "No"
+    # answer was captured, so the declaration is then left for you in the console.
+    uses_advertising_id: bool | None = None
     # Target audience: every band from 13 up by default (under-13 is not supported —
     # it adds the Families-policy steps, which were never captured).
     target_age_bands: list[str] = Field(default_factory=lambda: ["13_15", "16_17", "18_PLUS"])
@@ -230,7 +235,8 @@ class InputContact(_In):
 
 
 class InputUrls(_In):
-    # Console-only (App content -> Privacy policy); no androidpublisher field.
+    # Console-only (App content -> Privacy policy); no androidpublisher field. Google
+    # requires one for every app: `run` refuses to start without it.
     privacy_policy_url: str = ""
 
 

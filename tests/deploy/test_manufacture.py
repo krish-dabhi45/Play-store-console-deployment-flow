@@ -123,6 +123,8 @@ def test_overlong_prose_is_trimmed_at_a_sentence_not_failed(cfg, inp):
     spec = manufacture(cfg, inp, client=ScriptedLLM({**GOOD, "description": long_desc}))
     d = spec.listings["en-US"].full_description
     assert len(d) <= 4000 and d.endswith(".")
+    # the trim keeps each "- " feature on its own line, not run into one paragraph
+    assert d.startswith(DESCRIPTION)
 
 
 def test_non_json_answer_is_repaired(cfg, inp):
@@ -143,8 +145,8 @@ def test_one_call_per_locale_each_in_its_language(cfg, inp):
     spec = manufacture(cfg, multi, client=llm)
     assert sorted(spec.listings) == ["de-DE", "en-US"]
     assert sorted(c["user"].splitlines()[0] for c in llm.calls) == [
-        "Locale: de-DE - write every field in this locale's language.",
-        "Locale: en-US - write every field in this locale's language."]
+        "Locale: de-DE. Write every field in this locale's language.",
+        "Locale: en-US. Write every field in this locale's language."]
 
 
 @pytest.mark.parametrize("kw,msg", [({"nvidia_model": "m"}, "NVIDIA_API_KEY is empty"),
@@ -160,7 +162,7 @@ def test_client_refuses_missing_key_or_placeholder_model(kw, msg):
 def test_prompt_carries_the_registered_name(inp):
     named = inp.model_copy(update={"app": inp.app.model_copy(update={"name": "Relay"})})
     lines = build_user(named, "en-US").splitlines()
-    assert lines[1] == ("The app's registered name is 'Relay' - the title must contain it; "
+    assert lines[1] == ("The app's registered name is 'Relay'. The title must contain it; "
                         "add the strongest search term a user would actually type.")
 
 
@@ -194,7 +196,7 @@ def test_trimmed_short_description_under_floor_regenerates(cfg, inp):
     manufacture(cfg, inp, client=llm)
     fb = llm.calls[1]["feedback"]
     assert "listing.shortDescription: 87 chars was over the 80 cap" in fb
-    assert "left only 49 - under the 60 minimum" in fb
+    assert "left only 49, under the 60 minimum" in fb
 
 
 def test_a_trim_that_stays_above_the_floor_is_still_accepted(cfg, inp):

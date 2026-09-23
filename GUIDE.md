@@ -234,6 +234,7 @@ any write) prints the app's current content afterwards, read back from the conso
 |---|---|---|
 | Set privacy policy | `--privacy-policy URL` | `PATCH /privacyPolicy?updateMask.paths=url` `{"1": URL}` |
 | Ads | `--ads yes\|no` | `PATCH /adsDeclaration?updateMask.paths=developer_declaration` `{"1": 2}` yes / `{"1": 1}` no |
+| Advertising ID | `--no-advertising-id` | `PATCH /declarations/POLICY_DECLARATION_ID_ADVERTISING_ID` declaration 6, question 66 = false |
 | Select an app category | `--category NAME` | `PATCH /storesettings?updateMask.paths=app_category` `{"1": appRef, "3": {"1": enum}}` — names in `app_content.APP_CATEGORIES` (32 app + 18 game) |
 | …and provide contact details | `--contact-email`, `--contact-phone`, `--website` | `PATCH /storesettings?updateMask.paths=app_contact_information` `{"1": appRef, "4": {"1": email, "2": phone, "3": website}}` |
 | Target audience | `--age-bands 13_15 16_17 18_PLUS` | `PATCH /targetAudienceContent?updateMask.paths=<7 paths>` `{"1": [bands], "2": {}, "11": true, "12": 0}` |
@@ -327,8 +328,9 @@ playconsole`, §5), from your input's `app_content` block and `urls.privacy_poli
 
 | Console App-content task | Input field | Sent |
 |---|---|---|
-| Privacy policy | `urls.privacy_policy_url` | the URL |
+| Privacy policy | `urls.privacy_policy_url` | the URL — **required**: `run` and the dashboard's Deploy refuse to start without it (`privacy.missing`), before manufacture |
 | Ads | `app_content.contains_ads` | yes / no — **default yes** |
+| Advertising ID | `app_content.uses_advertising_id` | **default: read from `release.aab_path`** — "No" when no module manifest declares `com.google.android.gms.permission.AD_ID`. `false` with a bundle that declares it is blocked (`ad_id.contradicts_bundle`). `true` (or no bundle and no answer) leaves it for the console, with a note |
 | App category | `app.category` | the category, as given in the input |
 | Contact details | `contact.email/website/phone` | as given |
 | Target audience | `app_content.target_age_bands` | age bands — **default all of 13_15, 16_17, 18_PLUS** (everyone 13 and up) |
@@ -337,12 +339,14 @@ playconsole`, §5), from your input's `app_content` block and `urls.privacy_poli
 | Financial / Health / Government | `app_content.has_financial_features` / `has_health_features` / `is_government_app` | the "none / no" declaration when `false` |
 | Content rating | `app_content.rate_content_all_no` | IARC 10.0 as **"All other app types"**, contact = `contact.email`, and **No** to every section — Downloaded app, User content sharing, Online content, Promotion or sale of age-restricted products or activities, Miscellaneous — then calculated and applied (rates Everyone / PEGI 3) |
 
-Only the **"no / none"** side of sign-in, financial, health and government is
-available (that is all that was captured), and content rating is only the all-"No"
+Only the **"no / none"** side of sign-in, financial, health, government and
+advertising ID is available (that is all that was captured), and content rating is only the all-"No"
 questionnaire — so set any of those `true` **only** if it is true, and then finish
-that one page in the console. If `data_safety.collected` lists data but no `csv_path`
-is given, Data safety is left unset (Google blocks review until it is complete) — see
-§5.2 Data safety.
+that one page in the console. `data_safety.collected` is notes for a human and does
+not change what is sent: Data safety is answered "No" unless
+`app_content.collects_user_data` is `true`, and then the real answers need
+`data_safety.csv_path` (without it the form is left unset and Google blocks review) —
+see §5.2 Data safety.
 
 #### 5.2b Store listing graphics
 

@@ -28,7 +28,7 @@ from .executor.state import get_state
 from .gate import Halt
 from .lock import DeployLocked, app_lock
 from .harden import _ROOT_FIXABLE, propose_for_run
-from .input_validator import load_input
+from .input_validator import advertising_id_use, load_input
 from .listing_text import Finding
 from .runstate import RunStateStore, make_run_id, spec_hash
 from .spec import DeploymentSpec
@@ -319,7 +319,8 @@ def cmd_harden(a: argparse.Namespace) -> int:
 
 def _content_args(inp) -> list[str]:
     """The Play Console App-content flags for `python -m playconsole`, built from the
-    input's human-owned answers (guide §5): privacy policy, ads, category, contact,
+    input's human-owned answers (guide §5): privacy policy, ads, advertising ID
+    (from the bundle's manifest unless the input says), category, contact,
     target audience, data safety, sign-in, financial/health/government, content
     rating. Only the captured "no/none" side of the four declarations is available,
     so a True there is left for the operator to set in the console (not guessed).
@@ -330,6 +331,8 @@ def _content_args(inp) -> list[str]:
     if inp.urls.privacy_policy_url:
         args += ["--privacy-policy", inp.urls.privacy_policy_url]
     args += ["--ads", "yes" if ac.contains_ads else "no"]
+    if advertising_id_use(inp) is False:
+        args += ["--no-advertising-id"]
     if inp.app.category:
         args += ["--category", inp.app.category]
     if inp.contact.email:
@@ -520,9 +523,11 @@ def cmd_run(a: argparse.Namespace) -> int:
     and the operator has to know to go and create one by hand."""
     cfg = load_config(a.env)
     # Loaded ONCE, up front: a malformed input must be caught before the app stage
-    # spends an irreversible, quota-limited app create.
+    # spends an irreversible, quota-limited app create. full_run: the App-content
+    # answers Google requires of every app (privacy policy) are checked here too,
+    # before manufacture spends LLM time on a run that could never be released.
     try:
-        inp = load_input(a.input, cfg)
+        inp = load_input(a.input, cfg, full_run=True)
     except InputBlocked as e:
         return _print_blocked(e)
 

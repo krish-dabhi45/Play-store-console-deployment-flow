@@ -16,7 +16,7 @@ from .config import DeployConfig
 from .data_safety import DataSafetyError, completeness_findings, render
 from .errors import InputBlocked
 from .listing_text import Finding
-from .artifacts import bundle_findings, image_findings
+from .artifacts import bundle_findings, bundle_uses_advertising_id, image_findings
 from .spec import IMAGE_MAX, PlayInput, Release
 
 # The columns Google's Data Safety export carries (Play Console Help
@@ -86,14 +86,46 @@ def data_safety_gap(inp: PlayInput) -> str | None:
     return None
 
 
+def advertising_id_use(inp: PlayInput) -> bool | None:
+    """Does the app use the advertising ID: the input's explicit answer, else what
+    the bundle's manifests say; None when there is neither."""
+    if inp.app_content.uses_advertising_id is not None:
+        return inp.app_content.uses_advertising_id
+    if inp.release.aab_path:
+        return bundle_uses_advertising_id(inp.release.aab_path)
+    return None
+
+
+def advertising_id_gap(inp: PlayInput) -> str | None:
+    """The Advertising ID declaration the app stage will NOT send, as a note — or
+    None. Only the "No" answer is sent (the "Yes" form's per-purpose questions were
+    never captured), and only when the input or the bundle establishes it."""
+    use = advertising_id_use(inp)
+    if use is True:
+        return ("the app uses the advertising ID (app_content.uses_advertising_id, or "
+                "com.google.android.gms.permission.AD_ID in the bundle's manifest), so the "
+                "Advertising ID declaration is LEFT UNSET: answer Yes and pick the purposes in "
+                "Play Console -> App content -> Advertising ID. Releases targeting Android 13+ "
+                "stay blocked until it is done.")
+    if use is None:
+        return ("the Advertising ID declaration is LEFT UNSET: there is no release.aab_path to "
+                "read the manifest from and app_content.uses_advertising_id is not set. Set it "
+                "to false if neither the app nor its SDKs declare "
+                "com.google.android.gms.permission.AD_ID.")
+    return None
+
+
 _STATUSES = ("draft", "inProgress", "halted", "completed")
 _IMAGE_ORDER = ("icon", "featureGraphic", "phoneScreenshots", "sevenInchScreenshots",
                 "tenInchScreenshots")
 
 
-def _value_findings(raw: dict, cfg: DeployConfig, skip: set[str]) -> list[Finding]:
+def _value_findings(raw: dict, cfg: DeployConfig, skip: set[str],
+                    full_run: bool = False) -> list[Finding]:
     """Every check that needs only the raw values, not a schema-valid model: track pin,
-    rollout rule, bundle, Data Safety CSV, and each image. It runs even when the schema
+    rollout rule, bundle, advertising ID vs the bundle, Data Safety CSV, each image,
+    and with full_run the App-content answers the app stage cannot go without (a
+    listing-only manufacture does not need them). It runs even when the schema
     fails, so ONE validation reports every problem instead of the schema errors first
     and the rest only after those are fixed. A field the schema already flagged (in
     `skip`) is not checked again, so nothing is reported twice."""
@@ -122,6 +154,28 @@ def _value_findings(raw: dict, cfg: DeployConfig, skip: set[str]) -> list[Findin
     aab = rel.get("aab_path")
     if isinstance(aab, str) and aab and ok("release.aab_path"):
         findings += bundle_findings(aab)
+    # "No" while the bundle declares AD_ID is a false declaration, and Play then
+    # blocks releases on it. Checked against the bundle, which is the ground truth.
+    if (sect("app_content").get("uses_advertising_id") is False and isinstance(aab, str) and aab
+            and ok("release.aab_path") and bundle_uses_advertising_id(aab)):
+        findings.append(Finding("app_content.uses_advertising_id", "ad_id.contradicts_bundle",
+                                f"is false, but {aab!r} declares "
+                                f"com.google.android.gms.permission.AD_ID in its manifest (an SDK "
+                                f"such as Play Services ads or measurement merges it in). Remove "
+                                f"the field to let the bundle decide, or strip the permission with "
+                                f"tools:node=\"remove\" if nothing in the app reads the ID"))
+    if full_run and ok("urls.privacy_policy_url"):
+        url = sect("urls").get("privacy_policy_url")
+        url = url.strip() if isinstance(url, str) else ""
+        if not url:
+            findings.append(Finding("urls.privacy_policy_url", "privacy.missing",
+                                    "is required: Play Console requires a privacy policy for every "
+                                    "app (App content -> Privacy policy) and blocks releases until "
+                                    "it is set. Publish the policy on a public web page (not a PDF) "
+                                    "that names the app, and put its https:// URL here"))
+        elif not url.startswith(("https://", "http://")):
+            findings.append(Finding("urls.privacy_policy_url", "privacy.not_a_url",
+                                    f"must start with https:// (or http://), got {url!r}"))
     ds = sect("data_safety")
     csv_path, answers = ds.get("csv_path"), ds.get("answers")
     if isinstance(csv_path, str) and csv_path:
@@ -167,25 +221,28 @@ def _readable(err: dict) -> str:
     return err["msg"]
 
 
-def validate_input(raw: dict, cfg: DeployConfig) -> PlayInput:
+def validate_input(raw: dict, cfg: DeployConfig, *, full_run: bool = False) -> PlayInput:
+    """full_run: the input drives the whole flow (`run`, the dashboard's Deploy), so
+    the App-content answers the app stage needs are required too."""
     raw_dict = raw if isinstance(raw, dict) else {}
     try:
         inp = PlayInput.model_validate(raw)
     except PydanticError as e:
         schema = [Finding(".".join(str(p) for p in err["loc"]) or "input", "schema", _readable(err))
                   for err in e.errors()]
-        raise InputBlocked(schema + _value_findings(raw_dict, cfg, {f.field for f in schema})) from None
+        raise InputBlocked(schema + _value_findings(raw_dict, cfg, {f.field for f in schema},
+                                                    full_run)) from None
 
-    findings = _value_findings(raw_dict, cfg, set())
-    gap = data_safety_gap(inp)
-    if gap:
-        print(f"note: {gap}", file=sys.stderr)   # a warning, not a block: listing-only runs stay legal
+    findings = _value_findings(raw_dict, cfg, set(), full_run)
+    for gap in (data_safety_gap(inp), advertising_id_gap(inp) if full_run else None):
+        if gap:
+            print(f"note: {gap}", file=sys.stderr)   # a warning, not a block: listing-only runs stay legal
     if findings:
         raise InputBlocked(findings)
     return inp
 
 
-def load_input(path: str, cfg: DeployConfig) -> PlayInput:
+def load_input(path: str, cfg: DeployConfig, *, full_run: bool = False) -> PlayInput:
     p = Path(path)
     if not p.is_file():
         raise InputBlocked([Finding("input", "missing", f"{path} does not exist")])
@@ -193,4 +250,4 @@ def load_input(path: str, cfg: DeployConfig) -> PlayInput:
         raw = json.loads(p.read_text())
     except ValueError as e:
         raise InputBlocked([Finding("input", "not_json", str(e))]) from None
-    return validate_input(raw, cfg)
+    return validate_input(raw, cfg, full_run=full_run)

@@ -2,7 +2,7 @@
 validator's, or a live run halts on a rule the model was never shown."""
 import re
 
-from deploy.listing_text import check_banned_words
+from deploy.listing_text import check_banned_words, check_deceptive_claims, check_generic_copy
 from deploy.manufacture import (FULL_DESCRIPTION_MAX, FULL_DESCRIPTION_MIN, PLAY_CONTENT,
                                 SHORT_DESCRIPTION_MAX, SHORT_DESCRIPTION_MIN, TITLE_MAX,
                                 TITLE_MIN)
@@ -10,7 +10,7 @@ from deploy.validate import title_rules
 
 
 def _range(prompt: str, label: str) -> tuple[int, int]:
-    m = re.search(rf"{label}[^\n]*?(\d+)-(\d+)", prompt)
+    m = re.search(rf"(?<![\w`]){label}:[^\n]*?(\d+)-(\d+)", prompt)
     assert m, f"{label}: the prompt states no range"
     return int(m.group(1)), int(m.group(2))
 
@@ -21,9 +21,9 @@ def test_prompt_asks_for_every_field_assemble_ships():
 
 
 def test_prompt_ranges_sit_inside_the_validator_ranges():
-    for label, floor, cap in (("`title`", TITLE_MIN, TITLE_MAX),
-                              ("`shortDescription`", SHORT_DESCRIPTION_MIN, SHORT_DESCRIPTION_MAX),
-                              ("`description`", FULL_DESCRIPTION_MIN, FULL_DESCRIPTION_MAX)):
+    for label, floor, cap in (("title", TITLE_MIN, TITLE_MAX),
+                              ("shortDescription", SHORT_DESCRIPTION_MIN, SHORT_DESCRIPTION_MAX),
+                              ("description", FULL_DESCRIPTION_MIN, FULL_DESCRIPTION_MAX)):
         low, high = _range(PLAY_CONTENT, label)
         assert floor <= low <= high <= cap, f"{label}: prompt {low}-{high}, validator {floor}-{cap}"
 
@@ -57,3 +57,21 @@ def test_prompt_states_the_caps_and_the_validator_enforces_them():
                              SHORT_DESCRIPTION_MAX as SPEC_SHORT, TITLE_MAX as SPEC_TITLE)
     assert (TITLE_MAX, SHORT_DESCRIPTION_MAX, FULL_DESCRIPTION_MAX) == (
         SPEC_TITLE, SPEC_SHORT, SPEC_FULL)
+
+
+def _listed(prompt: str, heading: str) -> list[str]:
+    m = re.search(rf"{heading}:?([^\n]*)", prompt)
+    assert m, f"the prompt no longer lists {heading!r}"
+    return [t.strip(" .") for t in m.group(1).split(":")[-1].split(",") if t.strip(" .")]
+
+
+def test_every_generic_phrase_in_the_prompt_is_rejected():
+    for phrase in _listed(PLAY_CONTENT, "Generic phrases, true of any app"):
+        if phrase.startswith("Name the"):
+            continue
+        assert check_generic_copy("f", f"It is {phrase} here."), f"prompt bans {phrase!r}, validator accepts it"
+
+
+def test_every_rank_claim_in_the_prompt_is_rejected():
+    for claim in _listed(PLAY_CONTENT, "No rank or superiority claim"):
+        assert check_deceptive_claims("f", f"The {claim} habit app."), f"prompt bans {claim!r}, validator accepts it"
