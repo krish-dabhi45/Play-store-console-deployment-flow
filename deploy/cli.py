@@ -429,7 +429,7 @@ def _ensure_app(cfg, env: str, inp) -> int:
     first deploy needs an app and a second one does not.
 
     It runs AFTER manufacture deliberately. A create is irreversible and
-    quota-limited (5/day, 7-day lockout after a 429), so it is spent only once a
+    quota-limited (Google's per-account limit; 7-day lockout after a 429), so it is spent only once a
     listing exists to deploy — a manufacture that halts must not leave a permanent
     app shell behind. On an app that already exists this costs two API calls and
     changes nothing, so re-running is free."""
