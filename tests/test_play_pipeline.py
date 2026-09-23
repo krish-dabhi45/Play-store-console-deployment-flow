@@ -162,3 +162,35 @@ def test_busy_port_is_a_clear_message_not_a_traceback(capsys):
         assert serve("127.0.0.1", s.getsockname()[1]) == 1
     err = capsys.readouterr().err
     assert "already in use" in err and "lsof -ti tcp:" in err
+
+
+# --------------------------------------------------------------------- first-run setup
+
+def test_launch_never_prompts_in_the_terminal(tmp_path, monkeypatch, capsys):
+    """A fresh folder starts the dashboard, which asks for the settings itself."""
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr(cli.setup_wizard, "run", lambda *a, **k: pytest.fail("terminal setup must not run"))
+    started = []
+    import deploy.dashboard.server as server
+    monkeypatch.setattr(server, "serve", lambda host, port, open_browser: started.append(port) or 0)
+    assert cli.main(["--no-browser", "--port", "8799"]) == 0
+    assert started == [8799]
+    out = capsys.readouterr().out
+    assert "Setup needed in" in out and "PLAY_DEVELOPER_ID" in out
+
+
+def test_deploy_is_refused_until_setup_is_done(dashboard):
+    call, ws = dashboard
+    status, res = call("POST", "/api/deploy", {"input": {}, "plan_only": True})
+    assert status == 200 and res["ok"] is False
+    assert [m["key"] for m in res["setup_required"]] == list(settings.REQUIRED)
+
+
+def test_key_upload_endpoint(dashboard):
+    from tests.test_settings import sa_key_text
+    call, ws = dashboard
+    status, res = call("POST", "/api/settings/service-account", {"json": sa_key_text()})
+    assert status == 200 and res["ok"] and (ws / "secrets" / "play-service-account.json").is_file()
+    status, snap = call("GET", "/api/settings")
+    assert "PLAY_SERVICE_ACCOUNT_JSON" not in [m["key"] for m in snap["setup_missing"]]
+    assert call("POST", "/api/settings/service-account", {"json": "{}"})[1]["ok"] is False

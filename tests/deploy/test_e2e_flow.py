@@ -54,6 +54,11 @@ def flow(tmp_path, monkeypatch):
         return create_code["v"], "4976214203258972759"   # (exit code, captured app id)
 
     monkeypatch.setattr(cli, "_create_shell", fake_create)
+    # An input with app.app_id (the example has a real one) takes the existing-app
+    # path, which pushes App content through the same playconsole subprocess.
+    push_calls = []
+    monkeypatch.setattr(cli, "_push_content",
+                        lambda env, app_id, inp_: push_calls.append(app_id) or 0)
 
     class Flow:
         input_path = str(inp)

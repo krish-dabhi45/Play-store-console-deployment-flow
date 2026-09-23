@@ -20,9 +20,23 @@ def _clean_env(monkeypatch):
     monkeypatch.delenv("PLAY_ENV", raising=False)
 
 
+def sa_key_text(**over) -> str:
+    """A key the pipeline's loader accepts: a real (throwaway) RSA key, so the check
+    that parses it — google-auth, via load_credentials — runs for real."""
+    from cryptography.hazmat.primitives import serialization
+    from cryptography.hazmat.primitives.asymmetric import rsa
+    pem = rsa.generate_private_key(public_exponent=65537, key_size=2048).private_bytes(
+        serialization.Encoding.PEM, serialization.PrivateFormat.PKCS8,
+        serialization.NoEncryption()).decode()
+    info = {"type": "service_account", "project_id": "p", "private_key_id": "0" * 40,
+            "private_key": pem, "client_email": "deploy@p.iam.gserviceaccount.com",
+            "client_id": "1", "token_uri": "https://oauth2.googleapis.com/token", **over}
+    return json.dumps({k: v for k, v in info.items() if v is not None})
+
+
 def _sa_key(tmp_path, **over):
     p = tmp_path / "sa.json"
-    p.write_text(json.dumps({"type": "service_account", "client_email": "d@p.iam.gserviceaccount.com", **over}))
+    p.write_text(sa_key_text(**over))
     return str(p)
 
 
@@ -142,8 +156,8 @@ def test_check_service_account_key(tmp_path):
     base = settings.current(settings.TEMPLATE)
     good = settings.check({**base, "PLAY_SERVICE_ACCOUNT_JSON": _sa_key(tmp_path)})[1]
     assert "PLAY_SERVICE_ACCOUNT_JSON" not in [k for k, _ in good]
-    wrong = settings.check({**base, "PLAY_SERVICE_ACCOUNT_JSON": _sa_key(tmp_path, type="authorized_user")})[1]
-    assert any(k == "PLAY_SERVICE_ACCOUNT_JSON" and "not a service-account key" in m for k, m in wrong)
+    wrong = settings.check({**base, "PLAY_SERVICE_ACCOUNT_JSON": _sa_key(tmp_path, private_key=None)})[1]
+    assert any(k == "PLAY_SERVICE_ACCOUNT_JSON" and "not a valid service-account key" in m for k, m in wrong)
 
 
 # --------------------------------------------------------------------- apply / snapshot
@@ -213,3 +227,61 @@ def test_setup_wizard_cancel_writes_nothing(tmp_path):
 
     assert setup_wizard.run(input_fn=interrupt, secret_fn=interrupt, out=lambda *_: None, path=env) == 130
     assert not env.exists()
+
+
+# --------------------------------------------------------------------- first-run setup
+
+def test_fresh_workspace_needs_all_four_required_settings(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    snap = settings.snapshot(tmp_path / ".env")
+    assert snap["ready"] is False
+    assert [m["key"] for m in snap["setup_missing"]] == list(settings.REQUIRED)
+
+
+def test_setup_is_done_once_the_four_are_saved(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    env = tmp_path / ".env"
+    assert settings.save_service_account(sa_key_text(), env)["ok"]
+    assert settings.apply({"PLAY_DEVELOPER_ID": "7882276190389985202", "NVIDIA_API_KEY": "nvapi-x",
+                           "NVIDIA_MODEL": "z-ai/glm-5.3-flash"}, env)["ok"]
+    assert settings.setup_missing(env) == [] and settings.snapshot(env)["ready"] is True
+
+
+def test_a_required_value_from_the_environment_counts(tmp_path, monkeypatch):
+    """envfile.collect reads the process environment first, so setup does too."""
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv("NVIDIA_MODEL", "from-shell")
+    assert "NVIDIA_MODEL" not in [m["key"] for m in settings.setup_missing(tmp_path / ".env")]
+
+
+def test_uploaded_key_is_stored_owner_only_and_env_points_at_it(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    env = tmp_path / ".env"
+    res = settings.save_service_account(sa_key_text(), env)
+    key = tmp_path / "secrets" / "play-service-account.json"
+    assert res["ok"] and res["client_email"] == "deploy@p.iam.gserviceaccount.com"
+    assert dotenv_values(env)["PLAY_SERVICE_ACCOUNT_JSON"] == "secrets/play-service-account.json"
+    assert key.is_file()
+    if os.name != "nt":
+        assert stat.S_IMODE(key.stat().st_mode) == 0o600
+
+
+@pytest.mark.parametrize("text", ["not json", json.dumps({"type": "service_account"}),
+                                  sa_key_text(private_key="-----BEGIN PRIVATE KEY-----\nbroken\n")])
+def test_a_rejected_key_leaves_nothing_behind(tmp_path, monkeypatch, text):
+    monkeypatch.chdir(tmp_path)
+    res = settings.save_service_account(text, tmp_path / ".env")
+    assert res["ok"] is False and res["errors"][0]["key"] == "PLAY_SERVICE_ACCOUNT_JSON"
+    assert not (tmp_path / ".env").exists()
+    assert list((tmp_path / "secrets").iterdir()) == []
+
+
+def test_missing_setup_says_whether_something_is_there(tmp_path, monkeypatch):
+    """unset = a first run (shown as guidance); invalid = present but refused (shown red)."""
+    monkeypatch.chdir(tmp_path)
+    env = tmp_path / ".env"
+    assert {m["kind"] for m in settings.setup_missing(env)} == {"unset"}
+    (tmp_path / "secrets").mkdir()
+    (tmp_path / "secrets" / "play-service-account.json").write_text("{}")
+    sa = next(m for m in settings.setup_missing(env) if m["key"] == "PLAY_SERVICE_ACCOUNT_JSON")
+    assert sa["kind"] == "invalid" and "not a valid service-account key" in sa["message"]

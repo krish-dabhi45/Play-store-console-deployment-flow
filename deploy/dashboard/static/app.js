@@ -354,6 +354,11 @@ async function doDeploy() {
   btn.disabled = true;
   // The server validates first; a blocked input never starts a run.
   const res = await api("/api/deploy", { input: buildInput(), plan_only: planOnly, yes: true });
+  if (res.setup_required) {
+    btn.disabled = false;
+    await loadSettings();
+    return openSetup("Finish setup to deploy. Nothing was started.");
+  }
   if (res.ok === false) {
     btn.disabled = false;
     showFindings(res.findings);
@@ -396,6 +401,10 @@ function settingsBanner() {
     b.className = "banner err";
     b.innerHTML = (s.errors.length ? `.env has ${s.errors.length} invalid value(s): ${codes(s.errors.map((e) => e.key))}`
                                    : `.env: ${esc(CONFIG_ERROR)}`) + " — every command refuses to start until it is fixed." + open;
+  } else if (s.setup_missing && s.setup_missing.length) {
+    b.className = "banner warn";
+    b.innerHTML = `Setup incomplete: ${codes(s.setup_missing.map((m) => m.key))}. Deploy stays blocked until it is done.`
+      + ` <a data-open-setup>Finish setup</a>`;
   } else if (s.warnings.length) {
     b.className = "banner warn";
     b.innerHTML = `Settings to fix before a full run: ${codes(s.warnings.map((w) => w.key))}.` + open;
@@ -410,7 +419,7 @@ function renderSettings(snap) {
   const errs = group(snap.errors), warns = group(snap.warnings);
   $("#set-fields").innerHTML = snap.sections.map((sec) => `
     <div class="set-section"><h3>${esc(sec.name)}</h3><div class="set-grid">${sec.settings.map((f) => `
-      <label>
+      <${f.key === SA_KEY ? "div" : "label"} class="set-field">
         <span class="set-key"><code>${esc(f.key)}</code>${
           f.required ? `<span class="tag req" title="needed for ${escAttr(f.required)}">required</span>` : ""}${
           f.overridden ? `<span class="tag env" title="set in this dashboard's environment — the .env value is ignored while it is">environment overrides</span>` : ""}</span>
@@ -420,7 +429,8 @@ function renderSettings(snap) {
         ${f.doc ? `<span class="set-doc">${esc(f.doc)}</span>` : ""}
         <span class="field-msg">${esc((errs[f.key] || []).join(" · "))}</span>
         <span class="field-warn">${esc((warns[f.key] || []).join(" · "))}</span>
-      </label>`).join("")}</div></div>`).join("");
+        ${f.key === SA_KEY ? `<button type="button" class="add" data-sa-upload>Upload key file (.json)…</button>` : ""}
+      </${f.key === SA_KEY ? "div" : "label"}>`).join("")}</div></div>`).join("");
   $$("#set-fields input").forEach((i) => i.classList.toggle("invalid", !!errs[i.dataset.env]));
   settingsBanner();
 }
@@ -431,6 +441,97 @@ async function loadSettings() {
   renderSettings(await api("/api/settings"));
   return d;
 }
+/* ---------- first-run setup: the REQUIRED settings, asked in the dashboard ---------- */
+const SA_KEY = "PLAY_SERVICE_ACCOUNT_JSON";
+const SETUP_KEYS = ["PLAY_DEVELOPER_ID", "NVIDIA_API_KEY", "NVIDIA_MODEL", SA_KEY];
+let SA_CONTEXT = "settings";                       // where an uploaded key's result is shown
+const settingOf = (key) => SETTINGS.sections.flatMap((s) => s.settings).find((f) => f.key === key);
+function closeSetup() { $("#setup-backdrop").classList.add("hidden"); }
+// typed: what the person entered but was not saved (a refused save must not make
+// them type it again); otherwise each field shows the saved value.
+function openSetup(reason, typed = {}) {
+  // "unset" is what a first run looks like: shown as plain guidance. Red is kept for a
+  // value that is there and refused (an invalid setting, a key file that will not load).
+  const missing = Object.fromEntries((SETTINGS.setup_missing || []).map((m) => [m.key, m]));
+  const invalid = Object.fromEntries([
+    ...(SETTINGS.setup_missing || []).filter((m) => m.kind === "invalid").map((m) => [m.key, m.message]),
+    ...(SETTINGS.errors || []).map((e) => [e.key, e.message])]);
+  const status = (key) => missing[key] || invalid[key]
+    ? `<span class="tag req">needed</span>` : `<span class="tag ok">✓ done</span>`;
+  $("#setup-intro").innerHTML = (reason ? `<strong>${esc(reason)}</strong> ` : "") +
+    `A run needs these four settings. They are saved to <code>${esc(SETTINGS.path)}</code> on this ` +
+    `machine and read by every Validate and Deploy; change them any time under Settings.`;
+  $("#setup-fields").innerHTML = SETUP_KEYS.map((key) => {
+    const f = settingOf(key), msg = invalid[key] || "";
+    const need = !invalid[key] && missing[key] ? `<span class="set-doc">${esc(missing[key].message)}</span>` : "";
+    if (key === SA_KEY) return `
+      <div class="setup-field" data-setup-field="${key}">
+        <span class="set-key"><code>${key}</code>${status(key)}</span>
+        <button type="button" class="add" data-sa-upload>Upload key file (.json)…</button>
+        <span class="set-doc">${esc(f.doc)}</span>${need}
+        <span class="field-msg">${esc(msg)}</span><span class="field-ok"></span>
+      </div>`;
+    return `
+      <label class="setup-field" data-setup-field="${key}">
+        <span class="set-key"><code>${key}</code>${status(key)}</span>
+        <input data-setup="${key}" spellcheck="false" ${f.secret
+          ? `type="password" autocomplete="new-password" value="${escAttr(typed[key] || "")}" placeholder="${escAttr(f.is_set ? f.value + " — blank keeps it" : "paste the key")}"`
+          : `value="${escAttr(key in typed ? typed[key] : f.value)}"`}>
+        <span class="set-doc">${esc(f.doc)}</span>${need}
+        <span class="field-msg">${esc(msg)}</span>
+      </label>`;
+  }).join("");
+  $("#setup-backdrop").classList.remove("hidden");
+  const first = $$("#setup-fields [data-setup]").find((i) => !i.value) || $("#setup-save");
+  first.focus();
+}
+function setupFieldMessage(key, text, ok = false) {
+  const box = $(`#setup-fields [data-setup-field="${key}"]`);
+  if (box) box.querySelector(ok ? ".field-ok" : ".field-msg").textContent = text;
+}
+async function saveSetup(e) {
+  e.preventDefault();
+  const btn = $("#setup-save");
+  btn.disabled = true;
+  try {
+    const values = {}, typed = {};
+    $$("#setup-fields [data-setup]").forEach((i) => {
+      const v = i.value.trim();
+      typed[i.dataset.setup] = v;
+      if (i.type !== "password" || v) values[i.dataset.setup] = v;   // a blank key field keeps the saved key
+    });
+    const res = await api("/api/settings", { values });
+    await loadSettings();
+    if (res.ok === false || res.error) {                  // nothing was written: keep every typed value
+      openSetup("Not saved: fix the value below.", typed);
+      for (const x of res.errors || [{ key: "PLAY_DEVELOPER_ID", message: res.error }]) setupFieldMessage(x.key, x.message);
+      return;
+    }
+    if (!SETTINGS.ready) return openSetup("Saved. Still needed:");
+    closeSetup();
+    modal("ok", "Setup complete", `<p>Saved to <code>${esc(SETTINGS.path)}</code>. Validate and Deploy use these ` +
+      `values from now on; change them under Settings.</p>`);
+  } finally {
+    btn.disabled = false;
+  }
+}
+async function uploadServiceAccount(file) {
+  const r = await api("/api/settings/service-account", { json: await file.text() });
+  await loadSettings();
+  const ok = r.ok === true;
+  const text = ok ? `Saved ${r.key_path} (${r.client_email}).`
+                  : (r.error || (r.errors || []).map((x) => x.message).join(" · "));
+  if (SA_CONTEXT === "setup" && !$("#setup-backdrop").classList.contains("hidden")) {
+    setupFieldMessage(SA_KEY, ok ? "" : text);
+    setupFieldMessage(SA_KEY, ok ? text : "", true);
+    const tag = $(`#setup-fields [data-setup-field="${SA_KEY}"] .tag`);
+    if (ok && tag) { tag.className = "tag ok"; tag.textContent = "✓ done"; }
+  } else {
+    modal(ok ? "ok" : "err", ok ? "Service-account key saved" : "Key not saved", `<p>${esc(text)}</p>` +
+      (ok ? "" : `<p class="note">Nothing was written. Download a JSON key for the service account in Google Cloud Console.</p>`));
+  }
+}
+
 async function saveSettings() {
   const values = {}, wasNew = !SETTINGS.exists;
   $$("#set-fields [data-env]").forEach((i) => {
@@ -567,12 +668,27 @@ window.addEventListener("DOMContentLoaded", async () => {
   $("#btn-stop").onclick = () => api("/api/runs/" + $("#btn-stop").dataset.run + "/stop", {});
   $("#modal-ok").onclick = closeModal;
   $("#modal-backdrop").addEventListener("click", (e) => { if (e.target.id === "modal-backdrop") closeModal(); });
-  document.addEventListener("keydown", (e) => { if (e.key === "Escape") closeModal(); });
+  document.addEventListener("keydown", (e) => {
+    if (e.key !== "Escape") return;
+    if (!$("#modal-backdrop").classList.contains("hidden")) closeModal(); else closeSetup();
+  });
 
   $("#settings-form").addEventListener("submit", (e) => { e.preventDefault(); saveSettings(); });   // Save or Enter
   $("#btn-settings-reload").onclick = async () => renderSettings(await api("/api/settings"));
-  document.addEventListener("click", (e) => { if (e.target.closest("[data-open-settings]")) openSettings(); });
+  document.addEventListener("click", (e) => {
+    if (e.target.closest("[data-open-settings]")) openSettings();
+    if (e.target.closest("[data-open-setup]")) openSetup();
+    if (e.target.closest("[data-sa-upload]")) {
+      SA_CONTEXT = e.target.closest("#setup-backdrop") ? "setup" : "settings";
+      $("#sa-file").value = "";
+      $("#sa-file").click();
+    }
+  });
+  $("#sa-file").onchange = () => { const f = $("#sa-file").files[0]; if (f) uploadServiceAccount(f); };
+  $("#setup-form").addEventListener("submit", saveSetup);
+  $("#setup-later").onclick = closeSetup;
   await loadSettings();
+  if (!SETTINGS.ready) openSetup();                  // first run, or a required setting went missing
   ["features", "changelog", "phone", "seven", "ten"].forEach((l) => { if (!$(`#list-${l} .row`)) addRow(l); });
   DATA_SECTIONS.forEach((id) => document.getElementById(id).classList.add("stateful"));
   markFillState();                                          // fresh form: every data card starts white

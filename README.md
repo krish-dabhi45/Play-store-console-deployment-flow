@@ -11,23 +11,24 @@ Two parts:
 ## Install and run — one command
 
 Run it in the folder that should hold `.env`, `secrets/` and `output/` (the
-workspace). It installs the package, asks for the required settings, and opens the
-dashboard:
+workspace). It installs the package and opens the dashboard, which asks for the four
+required settings on its setup screen (developer id, NVIDIA key and model, and the
+service-account key file, uploaded):
 
 ```bash
 python3 -m pip install "git+https://github.com/krish-dabhi45/Play-store-console-deployment-flow.git" && python3 -m play_pipeline
 ```
 
 Python 3.10+; the repo is private, so the machine must be able to `git clone` it.
-Afterwards: `play-pipeline` (dashboard), `play-pipeline setup` (edit `.env`),
-`play-pipeline update` (newest release), `play-pipeline --version`. Settings are also
-editable in the dashboard (sidebar → Settings). Details: [GUIDE.md §1–2](GUIDE.md);
+Afterwards: `play-pipeline` (dashboard), `play-pipeline update` (newest release),
+`play-pipeline --version`. Every setting is changed in the dashboard (sidebar →
+Settings); `play-pipeline setup` asks the same four in the terminal if you prefer. Details: [GUIDE.md §1–2](GUIDE.md);
 shipping a new version: [RELEASE.md](RELEASE.md).
 
 ## Create a new app — quick start
 
 ```bash
-play-pipeline setup        # set PLAY_DEVELOPER_ID (and optionally PLAY_APP_PACKAGE)
+play-pipeline              # first run: the setup screen asks for PLAY_DEVELOPER_ID and the rest
 # Chrome: turn on chrome://inspect/#remote-debugging and sign in to play.google.com/console
 python -m playconsole "My App" --package com.mycompany.myapp
 ```

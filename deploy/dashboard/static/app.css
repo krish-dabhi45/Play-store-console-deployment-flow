@@ -67,7 +67,7 @@ code {
 /* ── Layout ─────────────────────────────────────────────── */
 .app-layout { display: flex; min-height: 100vh; }
 
-/* Rail: floating controls on the canvas, no container — the reference has none. */
+/* Rail: brand and version float on the canvas; the section list sits in a card box. */
 .sidebar {
   position: fixed; inset: 0 auto 0 0;
   width: var(--rail-w);
@@ -84,7 +84,14 @@ code {
 .brand-mark svg { width: 30px; height: 30px; }
 .brand-title { font-size: 16px; font-weight: 500; letter-spacing: -0.01em; }
 
-.sidebar-nav { display: flex; flex-direction: column; gap: 18px; }
+.sidebar-nav {                                     /* the same shell as the form cards */
+  display: flex; flex-direction: column; gap: 18px;
+  background: var(--shell);
+  border: 1px solid var(--line);
+  border-radius: var(--r-shell);
+  padding: 16px 8px;
+  box-shadow: 0 24px 48px -28px rgba(0, 0, 0, 0.9);
+}
 .sidebar-foot { margin-top: auto; padding: 18px 12px 0; font-size: 11px; line-height: 1.5; color: var(--text-muted); word-break: break-all; }
 .nav-section { display: flex; flex-direction: column; gap: 4px; }
 .nav-label { font-size: 12px; color: var(--text-muted); padding: 0 12px 6px; }
@@ -450,11 +457,26 @@ pre {
   background: var(--text); color: var(--canvas); font: 500 14px var(--font); cursor: pointer;
 }
 .modal-foot button:disabled { opacity: 0.35; cursor: wait; }
+.modal-foot { gap: 10px; }
+.modal-foot button.ghost { background: var(--pill); color: var(--text); }
+
+/* first-run setup */
+.setup-modal { width: min(620px, 100%); max-height: calc(100vh - 40px); overflow-y: auto; }
+.setup-modal .modal-body > p { margin-bottom: 16px; font-size: 13px; }
+.setup-fields { display: flex; flex-direction: column; gap: 16px; }
+.setup-field, div.set-field { display: flex; flex-direction: column; gap: 7px;
+  font-size: 13px; font-weight: 400; color: var(--text-label); }
+div.set-field .add { margin-left: 0; align-self: flex-start; }
+.setup-field .add { margin-left: 0; align-self: flex-start; padding: 9px 14px; font-size: 13px; }
+.tag.ok { color: var(--green); background: rgba(112, 255, 163, 0.1); }
+.field-ok { font-size: 12px; font-weight: 400; color: var(--green); }
+.field-ok:empty { display: none; }
 
 /* ── Narrow screens ──────────────────────────────────────── */
 @media (max-width: 960px) {
   .sidebar { transform: translateX(-105%); background: var(--canvas); border-right: 1px solid var(--line); }
   .sidebar.open { transform: translateX(0); }
+  .sidebar-brand { padding-left: 58px; }          /* clear of the menu button (42px at left 16px) */
   .mobile-toggle { display: grid; }
   .app-main { margin-left: 0; }
   .topbar { padding: 16px 16px 22px 70px; }

@@ -203,6 +203,25 @@
   </div>
 </div>
 
+<!-- First-run setup: the REQUIRED settings, asked here instead of in a terminal. -->
+<div id="setup-backdrop" class="modal-backdrop hidden">
+  <form class="modal info setup-modal" id="setup-form" role="dialog" aria-modal="true" aria-labelledby="setup-title" novalidate autocomplete="off">
+    <div class="modal-head">
+      <span class="modal-icon">i</span>
+      <h2 id="setup-title">Set up Play Pipeline</h2>
+    </div>
+    <div class="modal-body">
+      <p id="setup-intro"></p>
+      <div id="setup-fields" class="setup-fields"></div>
+    </div>
+    <div class="modal-foot">
+      <button type="button" id="setup-later" class="ghost">Later</button>
+      <button type="submit" id="setup-save">Save and continue</button>
+    </div>
+  </form>
+</div>
+<input type="file" id="sa-file" accept=".json,application/json" hidden>
+
 <script src="/static/app.js"></script>
 </body>
 </html>

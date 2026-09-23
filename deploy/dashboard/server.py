@@ -10,6 +10,10 @@ Routes (JSON unless noted):
   POST /api/runs/<id>/stop    -> {stopped}
   GET  /api/settings          the .env as the Settings card shows it (secrets masked)
   POST /api/settings          {values:{KEY: value}} -> validated, then written to .env
+  POST /api/settings/service-account  {json: "<key file text>"} -> checked with the
+                              pipeline's own loader, stored in secrets/, .env pointed at it
+  /api/settings reports `ready` / `setup_missing`: the dashboard's first-run setup asks
+  for exactly those, and Deploy refuses to start until they are complete.
 
 Every request must name this machine in Host (blocks DNS rebinding), and every POST
 must be application/json from this page's own Origin (blocks another site's page
@@ -177,6 +181,11 @@ class Handler(BaseHTTPRequestHandler):
             return self._json(403, {"error": refused})
         p = self.path.split("?")[0]
         try:
+            if p == "/api/settings/service-account":
+                text = self._body().get("json")
+                if not isinstance(text, str) or not text.strip():
+                    return self._json(400, {"error": 'body must be {"json": "<key file text>"}'})
+                return self._json(200, settings.save_service_account(text, settings.env_path()))
             if p == "/api/settings":
                 values = self._body().get("values")
                 if not isinstance(values, dict):
@@ -217,6 +226,15 @@ class Handler(BaseHTTPRequestHandler):
     def _deploy(self) -> None:
         body = self._body()
         raw = body.get("input", {})
+        # Every run needs the four REQUIRED settings (manufacture: NVIDIA key + model;
+        # app: developer id; plan/deploy: a loadable service-account key). Checked with
+        # the values the run will actually read, before anything starts.
+        env = settings.env_path()
+        errors, _ = settings.check(settings.effective(env))
+        missing = settings.setup_missing(env)
+        if errors or missing:
+            return self._json(200, {"ok": False, "setup_required": missing,
+                                    "setup_errors": [{"key": k, "message": m} for k, m in errors]})
         try:
             cfg = load_config(_env_path())
             inp = validate_input(raw, cfg, full_run=True)

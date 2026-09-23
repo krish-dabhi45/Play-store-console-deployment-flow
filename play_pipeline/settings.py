@@ -12,7 +12,6 @@ The .env lives in the folder the tool runs from (PLAY_ENV overrides the path).
 """
 from __future__ import annotations
 
-import json
 import os
 import re
 import tempfile
@@ -108,6 +107,13 @@ def starting_values(path: Path | None = None) -> dict[str, str]:
     return current(path if path.is_file() else TEMPLATE)
 
 
+def effective(path: Path | None = None) -> dict[str, str]:
+    """The values the commands will actually use: a variable set in the process
+    environment wins over the .env, and an empty one means unset (envfile.collect)."""
+    vals = starting_values(path)
+    return {k: (os.environ[k] if k in os.environ else vals[k]) for k in keys()}
+
+
 def overridden() -> list[str]:
     """Keys set in the process environment: envfile.collect reads those instead of
     the .env, so editing the .env value changes nothing while they are set."""
@@ -121,16 +127,15 @@ def mask(value: str) -> str:
 # --------------------------------------------------------------------- checking
 
 def _service_account_problem(path_value: str) -> str | None:
-    p = Path(path_value).expanduser()
-    if not p.is_file():
-        return f"no file at {p.resolve()}"
+    """Why plan/deploy could not load this key, or None. It is the pipeline's own
+    loader (deploy.executor.auth.load_credentials: builds the Google credentials,
+    parsing the private key), not a looser copy of its rules."""
+    from deploy.errors import CredentialError
+    from deploy.executor.auth import load_credentials
     try:
-        info = json.loads(p.read_text())
-    except (OSError, ValueError) as e:
-        return f"{p} is not readable JSON: {e}"
-    if not isinstance(info, dict) or info.get("type") != "service_account" or not info.get("client_email"):
-        return (f"{p} is not a service-account key (needs \"type\": \"service_account\" and "
-                "\"client_email\") — download a JSON key for the service account in Google Cloud Console")
+        load_credentials(str(Path(path_value).expanduser()))
+    except CredentialError as e:
+        return str(e)
     return None
 
 
@@ -257,6 +262,67 @@ def apply(submitted: dict[str, str], path: Path | None = None) -> dict:
             "warnings": [{"key": k, "message": m} for k, m in warnings]}
 
 
+def setup_missing(path: Path | None = None) -> list[dict]:
+    """The REQUIRED settings a full run cannot start without, as the commands will see
+    them (effective()). kind "unset": nothing there yet (empty, or no key file at the
+    path); kind "invalid": something is there and the pipeline's loader refuses it.
+    An empty list means the dashboard's first-run setup is done."""
+    vals = effective(path)
+    out = []
+    for key, why in REQUIRED.items():
+        if not vals[key]:
+            out.append({"key": key, "kind": "unset", "message": f"not set — needed for {why}"})
+        elif key == "PLAY_SERVICE_ACCOUNT_JSON":
+            key_file = Path(vals[key]).expanduser()
+            if not key_file.exists():
+                out.append({"key": key, "kind": "unset", "message":
+                            f"no key file at {key_file.resolve()} yet — upload the service account's "
+                            f"JSON key (Google Cloud Console -> IAM -> Service Accounts -> Keys)"})
+            else:
+                problem = _service_account_problem(vals[key])
+                if problem:
+                    out.append({"key": key, "kind": "invalid", "message": problem})
+    return out
+
+
+SERVICE_ACCOUNT_FILE = Path("secrets") / "play-service-account.json"   # the template's default
+MAX_KEY_BYTES = 64 * 1024                  # a service-account key is ~2.4 KB
+
+
+def save_service_account(text: str, path: Path | None = None) -> dict:
+    """Store an uploaded service-account key where the template expects it
+    (secrets/play-service-account.json in the workspace, owner-only) and point
+    PLAY_SERVICE_ACCOUNT_JSON at it — only after load_credentials(), the loader plan
+    and deploy use, has accepted it. A rejected key leaves nothing behind."""
+    from deploy.errors import CredentialError
+    from deploy.executor.auth import load_credentials
+    path = path or env_path()
+    if len(text.encode()) > MAX_KEY_BYTES:
+        return {"ok": False, "errors": [{"key": "PLAY_SERVICE_ACCOUNT_JSON",
+                                         "message": f"larger than {MAX_KEY_BYTES // 1024} KB; not a service-account key"}]}
+    dest = Path.cwd() / SERVICE_ACCOUNT_FILE
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    fd, tmp = tempfile.mkstemp(dir=dest.parent, prefix=".upload.", suffix=".json")
+    with os.fdopen(fd, "w") as f:
+        f.write(text)
+    if os.name != "nt":
+        os.chmod(tmp, 0o600)
+    try:
+        creds = load_credentials(tmp)
+    except CredentialError as e:
+        os.unlink(tmp)
+        return {"ok": False, "errors": [{"key": "PLAY_SERVICE_ACCOUNT_JSON",
+                                         "message": str(e).replace(tmp, "the uploaded file")}]}
+    os.replace(tmp, dest)
+    # Relative when the .env sits in the workspace (the normal case), so the folder
+    # can move; absolute when PLAY_ENV points elsewhere.
+    in_workspace = path.resolve().parent == Path.cwd().resolve()
+    res = apply({"PLAY_SERVICE_ACCOUNT_JSON": SERVICE_ACCOUNT_FILE.as_posix() if in_workspace else str(dest)}, path)
+    if res["ok"]:
+        res.update(key_path=str(dest), client_email=creds.service_account_email)
+    return res
+
+
 def snapshot(path: Path | None = None) -> dict:
     """What the Settings card shows: every setting grouped as in the template, the
     saved value (a SECRET only as a mask), and the current problems."""
@@ -274,6 +340,8 @@ def snapshot(path: Path | None = None) -> dict:
             "value": mask(v) if s.key in SECRET else v, "is_set": bool(v),
             "secret": s.key in SECRET, "required": REQUIRED.get(s.key),
             "overridden": s.key in env_set})
+    missing = setup_missing(path)
     return {"path": str(path.resolve()), "exists": path.is_file(), "sections": sections,
             "errors": [{"key": k, "message": m} for k, m in errors],
-            "warnings": [{"key": k, "message": m} for k, m in warnings]}
+            "warnings": [{"key": k, "message": m} for k, m in warnings],
+            "setup_missing": missing, "ready": not errors and not missing}

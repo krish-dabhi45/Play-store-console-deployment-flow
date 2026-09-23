@@ -1,9 +1,9 @@
 """play-pipeline — the whole Play Console flow behind one command.
 
-    play-pipeline                 the dashboard on http://127.0.0.1:8770
-                                  (runs setup first when this folder has no .env)
+    play-pipeline                 the dashboard on http://127.0.0.1:8770; until the
+                                  required settings are saved it opens on its setup
     play-pipeline --port 9000     another port (also: PLAY_DASHBOARD_PORT)
-    play-pipeline setup           create / edit this folder's .env, question by question
+    play-pipeline setup           the same settings, asked in the terminal instead
     play-pipeline update          install the newest release (GitHub main) over this one
     play-pipeline --version
 
@@ -18,7 +18,6 @@ import json
 import os
 import subprocess
 import sys
-from pathlib import Path
 
 from . import __version__, settings, setup_wizard
 
@@ -92,9 +91,8 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--port", type=int, default=int(os.environ.get("PLAY_DASHBOARD_PORT", "8770")),
                    help="dashboard port (default 8770)")
     p.add_argument("--no-browser", action="store_true", help="do not open the dashboard in a browser")
-    p.add_argument("--skip-setup", action="store_true", help="start even when this folder has no .env")
     sub = p.add_subparsers(dest="command", metavar="{setup,update}")
-    sub.add_parser("setup", help="create or edit this folder's .env, question by question")
+    sub.add_parser("setup", help="set the .env in the terminal instead of the dashboard")
     up = sub.add_parser("update", help="install the newest release from GitHub main")
     up.add_argument("--force", action="store_true", help="update even an editable (dev checkout) install")
     a = p.parse_args(argv)
@@ -104,17 +102,12 @@ def main(argv: list[str] | None = None) -> int:
     if a.command == "update":
         return update(a.force)
 
-    if not settings.env_path().is_file() and not a.skip_setup:
-        if sys.stdin.isatty():
-            print(f"No .env in {Path.cwd()} — running setup first.\n")
-            rc = setup_wizard.run()
-            if rc:
-                print("Start without a .env (then use Settings in the dashboard): "
-                      "play-pipeline --skip-setup", file=sys.stderr)
-                return rc
-            print()
-        else:
-            print(f"No .env in {Path.cwd()} — create it from Settings in the dashboard.")
+    # The dashboard asks for the required settings (its setup screen opens on load
+    # until they are saved); the terminal only says what is missing and where.
+    missing = settings.setup_missing()
+    if missing:
+        print(f"Setup needed in {settings.env_path().resolve()}: "
+              f"{', '.join(m['key'] for m in missing)} — the dashboard opens on its setup screen.")
 
     from deploy.dashboard.server import serve
     return serve(a.host, a.port, open_browser=not a.no_browser)

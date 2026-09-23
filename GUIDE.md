@@ -25,17 +25,16 @@ python3 -m pip install "git+https://github.com/krish-dabhi45/Play-store-console-
 ```
 
 Needs Python 3.10+, Google Chrome, and a machine that can `git clone` this repo (it
-is private). The first run finds no `.env` in the folder, runs `play-pipeline setup`
-(below), then starts the dashboard and opens it in your browser.
+is private). It starts the dashboard and opens it in your browser; until the
+required settings are saved, the dashboard opens on its setup screen (§2).
 
 | Command | Does |
 |---|---|
-| `play-pipeline` | dashboard on `http://127.0.0.1:8770`; runs `setup` first when the folder has no `.env` |
-| `play-pipeline setup` | create or edit this folder's `.env`, question by question |
+| `play-pipeline` | dashboard on `http://127.0.0.1:8770`; opens on its setup screen until the required settings are saved |
+| `play-pipeline setup` | the same settings asked in the terminal instead (optional) |
 | `play-pipeline update` | install the newest release (GitHub `main`) over this one |
 | `play-pipeline --version` | the installed version |
 | `play-pipeline --port 9000 --no-browser` | another port (also `PLAY_DASHBOARD_PORT`); do not open a browser |
-| `play-pipeline --skip-setup` | start the dashboard without a `.env` (create it from Settings) |
 
 `play-pipeline: command not found` means pip put the script in a folder that is not
 on `PATH`; `python3 -m play_pipeline …` runs the same command. The pipeline CLIs
@@ -50,13 +49,29 @@ Shipping a new version: [RELEASE.md](RELEASE.md).
 
 ## 2. Configure (once)
 
-`play-pipeline setup` asks for the four required settings — `PLAY_DEVELOPER_ID`,
-`PLAY_SERVICE_ACCOUNT_JSON`, `NVIDIA_API_KEY`, `NVIDIA_MODEL` — then offers the
-rest, and writes `.env` in the current folder from the template
-[`play_pipeline/env.example`](play_pipeline/env.example). Each answer is checked
-on the spot with the checks every command runs at startup; Enter keeps the value
-shown, `-` clears it, Ctrl+C writes nothing. Everything can be changed later from
-the dashboard's **Settings** card (§5.5), or by editing `.env` directly.
+The dashboard asks. Until four settings are saved it opens on **Set up Play
+Pipeline**, and **Deploy** reopens that screen instead of starting a run:
+
+| Setting | Needed for | Entered as |
+|---|---|---|
+| `PLAY_DEVELOPER_ID` | creating the app and pushing App content | the number in your console URL |
+| `NVIDIA_API_KEY` | manufacture (the LLM that writes the listing) | pasted; never sent back to the browser |
+| `NVIDIA_MODEL` | manufacture | a current model id |
+| `PLAY_SERVICE_ACCOUNT_JSON` | plan and deploy | **Upload key file** — the JSON key from Google Cloud Console -> IAM -> Service Accounts -> Keys |
+
+Every value is checked with the code the pipeline runs: an invalid one is refused
+with the reason and nothing is written (what you typed stays in the form), and an
+uploaded key is accepted only if the pipeline's own loader
+(`deploy/executor/auth.py`) can build credentials from it. Saved values go to
+`.env` in the folder `play-pipeline` runs from, created from the template
+[`play_pipeline/env.example`](play_pipeline/env.example); the key file goes to
+`secrets/play-service-account.json` there. Both are owner-only (`chmod 600`). A
+value set in the shell's environment counts too, since the commands read it first.
+
+Once saved, the dashboard stops asking. Every setting (the four above and the
+rest) is changed later under **Settings** (§5.5); each Validate and Deploy reads
+`.env` fresh, so no restart is needed. `play-pipeline setup` asks the same four in
+the terminal, for a machine where you prefer that.
 
 The settings this guide's app-creation steps use:
 
@@ -519,6 +534,8 @@ kill $(lsof -ti tcp:${PLAY_DASHBOARD_PORT:-8770})      # macOS / Linux; -ti prin
   or not yet proven, **green** = the validator passed it (or it has content and the
   latest background check found no problem), **red** = a Validate/Deploy flagged it.
   A card glows in its colour only while the pointer is over it.
+- **First-run setup** (§2) opens on load while a required setting is missing,
+  and Deploy is refused (`setup_required`) until it is complete.
 - **Settings** (sidebar → Settings) shows every `.env` setting grouped as in the
   template, with its description, a **required** tag on the four a full run
   needs, and **environment overrides** on any key also set in the dashboard's own
