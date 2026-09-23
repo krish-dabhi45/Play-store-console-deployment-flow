@@ -378,6 +378,94 @@ async function doDeploy() {
   }, 1500);
 }
 
+/* ---------- Settings card: the .env (GET / POST /api/settings) ---------- */
+let SETTINGS = null, CONFIG_ERROR = "";
+const escAttr = (t) => esc(t).replace(/"/g, "&quot;");
+const codes = (keys) => [...new Set(keys)].map((k) => `<code>${esc(k)}</code>`).join(" ");
+function openSettings() {
+  const sec = $("#sec-settings");
+  sec.open = true;
+  const offset = $(".topbar").getBoundingClientRect().height - 6;
+  window.scrollTo({ top: sec.getBoundingClientRect().top + window.scrollY - offset, behavior: "smooth" });
+}
+// Page-top banner: a value every command refuses (red) beats a setting still missing (yellow).
+function settingsBanner() {
+  const b = $("#global-errors"), s = SETTINGS || { errors: [], warnings: [] };
+  const open = ` <a data-open-settings>Open Settings</a>`;
+  if (CONFIG_ERROR || s.errors.length) {
+    b.className = "banner err";
+    b.innerHTML = (s.errors.length ? `.env has ${s.errors.length} invalid value(s): ${codes(s.errors.map((e) => e.key))}`
+                                   : `.env: ${esc(CONFIG_ERROR)}`) + " — every command refuses to start until it is fixed." + open;
+  } else if (s.warnings.length) {
+    b.className = "banner warn";
+    b.innerHTML = `Settings to fix before a full run: ${codes(s.warnings.map((w) => w.key))}.` + open;
+  } else b.className = "banner hidden";
+}
+function renderSettings(snap) {
+  SETTINGS = snap;
+  $("#set-path").innerHTML = snap.exists
+    ? `Saved in <code>${esc(snap.path)}</code>. Every Validate and Deploy reads it fresh — no restart after saving.`
+    : `<code>${esc(snap.path)}</code> does not exist yet — Save creates it from the template with the values below.`;
+  const group = (list) => list.reduce((m, x) => ((m[x.key] = m[x.key] || []).push(x.message), m), {});
+  const errs = group(snap.errors), warns = group(snap.warnings);
+  $("#set-fields").innerHTML = snap.sections.map((sec) => `
+    <div class="set-section"><h3>${esc(sec.name)}</h3><div class="set-grid">${sec.settings.map((f) => `
+      <label>
+        <span class="set-key"><code>${esc(f.key)}</code>${
+          f.required ? `<span class="tag req" title="needed for ${escAttr(f.required)}">required</span>` : ""}${
+          f.overridden ? `<span class="tag env" title="set in this dashboard's environment — the .env value is ignored while it is">environment overrides</span>` : ""}</span>
+        <input data-env="${escAttr(f.key)}" autocomplete="off" spellcheck="false" ${f.secret
+          ? `type="password" data-secret="1" value="" placeholder="${escAttr(f.is_set ? f.value + " — blank keeps it" : "not set")}"`
+          : `value="${escAttr(f.value)}" data-saved="${escAttr(f.value)}" placeholder="${escAttr(f.default ? "template example: " + f.default : "")}"`}>
+        ${f.doc ? `<span class="set-doc">${esc(f.doc)}</span>` : ""}
+        <span class="field-msg">${esc((errs[f.key] || []).join(" · "))}</span>
+        <span class="field-warn">${esc((warns[f.key] || []).join(" · "))}</span>
+      </label>`).join("")}</div></div>`).join("");
+  $$("#set-fields input").forEach((i) => i.classList.toggle("invalid", !!errs[i.dataset.env]));
+  settingsBanner();
+}
+async function loadSettings() {
+  const d = await api("/api/defaults");
+  CONFIG_ERROR = (d.config && d.config.config_error) || "";
+  $("#app-version").textContent = `play-pipeline ${d.version} · ${d.workspace}`;
+  renderSettings(await api("/api/settings"));
+  return d;
+}
+async function saveSettings() {
+  const values = {}, wasNew = !SETTINGS.exists;
+  $$("#set-fields [data-env]").forEach((i) => {
+    const v = i.value.trim();
+    if (i.dataset.secret) { if (v) values[i.dataset.env] = v; }          // blank = keep the saved secret
+    else if (v !== i.dataset.saved) values[i.dataset.env] = v;
+  });
+  if (!Object.keys(values).length && !wasNew)
+    return modal("info", "Nothing to save", "<p>No setting was changed.</p>");
+  const res = await api("/api/settings", { values });
+  if (res.error) return modal("err", "Not saved", `<p>${esc(res.error)}</p>`);
+  if (!res.ok) {
+    $$("#set-fields .field-msg").forEach((m) => (m.textContent = ""));
+    $$("#set-fields input").forEach((i) => i.classList.remove("invalid"));
+    for (const e of res.errors) {
+      const i = $(`#set-fields [data-env="${e.key}"]`);
+      if (!i) continue;
+      i.classList.add("invalid");
+      const m = i.closest("label").querySelector(".field-msg");
+      m.textContent = m.textContent ? `${m.textContent} · ${e.message}` : e.message;
+    }
+    return modal("err", `Not saved — ${res.errors.length} invalid value${res.errors.length > 1 ? "s" : ""}`,
+      issuesHtml(res.errors.map((e) => ({ field: e.key, message: e.message }))) +
+      `<p class="note">Nothing was written. Fix the highlighted settings and save again.</p>`);
+  }
+  await loadSettings();
+  modal("ok", "Settings saved", dl([
+    ["File", `<code>${esc(res.path)}</code>`],
+    ["Changed", res.changed.length ? codes(res.changed)
+                                   : wasNew ? "nothing — file created from the template" : "nothing — same values as saved"],
+  ]) + (res.warnings.length ? `<p class="note">Still to fix before a full run:</p>` +
+        issuesHtml(res.warnings.map((w) => ({ field: w.key, message: w.message }))) : "") +
+    `<p class="note">The next Validate or Deploy reads the new values — no restart needed.</p>`);
+}
+
 /* ---------- theme + nav (stock behaviour) ---------- */
 /* ---------- wiring ---------- */
 window.addEventListener("DOMContentLoaded", async () => {
@@ -481,11 +569,10 @@ window.addEventListener("DOMContentLoaded", async () => {
   $("#modal-backdrop").addEventListener("click", (e) => { if (e.target.id === "modal-backdrop") closeModal(); });
   document.addEventListener("keydown", (e) => { if (e.key === "Escape") closeModal(); });
 
-  const d = await api("/api/defaults");
-  if (d.config && d.config.config_error) {
-    $("#global-errors").className = "banner err";
-    $("#global-errors").textContent = ".env: " + d.config.config_error;
-  }
+  $("#settings-form").addEventListener("submit", (e) => { e.preventDefault(); saveSettings(); });   // Save or Enter
+  $("#btn-settings-reload").onclick = async () => renderSettings(await api("/api/settings"));
+  document.addEventListener("click", (e) => { if (e.target.closest("[data-open-settings]")) openSettings(); });
+  await loadSettings();
   ["features", "changelog", "phone", "seven", "ten"].forEach((l) => { if (!$(`#list-${l} .row`)) addRow(l); });
   DATA_SECTIONS.forEach((id) => document.getElementById(id).classList.add("stateful"));
   markFillState();                                          // fresh form: every data card starts white

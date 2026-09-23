@@ -50,8 +50,8 @@ def main() -> None:
                         "required)")
     p.add_argument("--language", help="default language, e.g. en-US (overrides .env)")
     p.add_argument("--force", action="store_true",
-                   help="skip the local quota guard (5 creates/day, 7-day lockout "
-                        "after a 429); use only if you know the per-account "
+                   help="skip the local quota guard (7-day lockout after a "
+                        "createAppV2 429); use only if you know the per-account "
                         "createAppV2 quota has reset")
     p.add_argument("--env", default=".env", help="path to the .env file")
     c = p.add_argument_group("app content (pushed after create, or to --app-id)")

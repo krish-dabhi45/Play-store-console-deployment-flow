@@ -85,6 +85,7 @@ code {
 .brand-title { font-size: 16px; font-weight: 500; letter-spacing: -0.01em; }
 
 .sidebar-nav { display: flex; flex-direction: column; gap: 18px; }
+.sidebar-foot { margin-top: auto; padding: 18px 12px 0; font-size: 11px; line-height: 1.5; color: var(--text-muted); word-break: break-all; }
 .nav-section { display: flex; flex-direction: column; gap: 4px; }
 .nav-label { font-size: 12px; color: var(--text-muted); padding: 0 12px 6px; }
 .nav-item {
@@ -160,6 +161,8 @@ code {
 .banner.ok  { background: rgba(105, 236, 144, 0.08); border-color: rgba(105, 236, 144, 0.35); color: var(--mint); }
 .banner.err { background: rgba(255, 97, 97, 0.08); border-color: rgba(255, 97, 97, 0.35); color: #FF8A8A; }
 .banner ul { margin-top: 6px; padding-left: 18px; }
+.banner.warn { background: rgba(254, 250, 61, 0.06); border-color: rgba(254, 250, 61, 0.3); color: #F3EF8A; }
+.banner a { color: inherit; text-decoration: underline; cursor: pointer; }
 
 /* ── Cards = nodes: outer shell + header dot/title + bevelled inner panel ── */
 details {
@@ -306,6 +309,20 @@ pre {
   font: 12px/1.6 var(--mono); color: var(--text-body); white-space: pre-wrap; word-break: break-word;
 }
 
+/* ── Settings card: the .env, grouped as in the template ── */
+.set-meta { font-size: 12px; color: var(--text-muted); }
+.set-section + .set-section { margin-top: 18px; padding-top: 16px; border-top: 1px solid var(--line); }
+.set-section h3 { font-size: 13px; font-weight: 500; color: var(--text); margin-bottom: 12px; }
+.set-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 14px 18px; }
+.set-key { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.set-key code { font-size: 12px; }
+.tag { font-size: 11px; font-weight: 400; padding: 1px 7px; border-radius: 6px; }
+.tag.req { color: var(--yellow); background: rgba(254, 250, 61, 0.1); }
+.tag.env { color: var(--pink); background: rgba(255, 93, 231, 0.1); }
+.set-doc { font-size: 12px; font-weight: 300; color: var(--text-muted); }
+.field-warn { font-size: 12px; font-weight: 400; color: #F3EF8A; }
+.field-warn:empty { display: none; }
+
 /* ── Dock: the reference's floating prompt panel — summary line + controls ── */
 .actions {
   position: sticky; bottom: 20px; z-index: 25;
@@ -447,6 +464,7 @@ pre {
   .app-chip { max-width: 100%; }
   .page-content { padding: 4px 14px 40px; }
   .grid { grid-template-columns: 1fr; padding: 14px; }
+  .set-grid { grid-template-columns: 1fr; }
   .dock-row { flex-wrap: wrap; }
   .dock-row select { flex-basis: 100%; }
   .actions button { flex: 1; }

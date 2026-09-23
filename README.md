@@ -8,11 +8,26 @@ Two parts:
 2. **`deploy/`** — everything after the app exists (listing, release, rollout) via
    the service-account `androidpublisher` API.
 
+## Install and run — one command
+
+Run it in the folder that should hold `.env`, `secrets/` and `output/` (the
+workspace). It installs the package, asks for the required settings, and opens the
+dashboard:
+
+```bash
+python3 -m pip install "git+https://github.com/krish-dabhi45/Play-store-console-deployment-flow.git" && python3 -m play_pipeline
+```
+
+Python 3.10+; the repo is private, so the machine must be able to `git clone` it.
+Afterwards: `play-pipeline` (dashboard), `play-pipeline setup` (edit `.env`),
+`play-pipeline update` (newest release), `play-pipeline --version`. Settings are also
+editable in the dashboard (sidebar → Settings). Details: [GUIDE.md §1–2](GUIDE.md);
+shipping a new version: [RELEASE.md](RELEASE.md).
+
 ## Create a new app — quick start
 
 ```bash
-pip install -r requirements.txt
-cp .env.example .env       # set PLAY_DEVELOPER_ID (and optionally PLAY_APP_PACKAGE)
+play-pipeline setup        # set PLAY_DEVELOPER_ID (and optionally PLAY_APP_PACKAGE)
 # Chrome: turn on chrome://inspect/#remote-debugging and sign in to play.google.com/console
 python -m playconsole "My App" --package com.mycompany.myapp
 ```
@@ -113,18 +128,18 @@ Google limits `createAppV2` per account (`HTTP 429 RESOURCE_EXHAUSTED`); the con
 web form hits the same limit, and each attempt made while limited extends it.
 
 The tool logs its own creates in `secrets/create_history.json` and refuses locally
-(exit `4`, nothing sent to Chrome or Google) on either of two fixed rules:
+(exit `4`, nothing sent to Chrome or Google) on one fixed rule:
 
 | Rule | Refuses when | Until |
 |---|---|---|
-| **5 per day** | 5 successful creates already fall in the last 24 hours | the oldest of those 5 turns 24 h old |
 | **7-day lockout** | `createAppV2` answered `429` in the last 7 days | 7 days after that 429 |
 
-The longer wait applies, and the error names which rule fired and the exact
-clock time it clears. Both numbers are constants in
-[`playconsole/quota_guard.py`](playconsole/quota_guard.py) — deliberately **not**
-settings, since no `.env` can widen a limit Google enforces server-side. `--force`
-skips both. Apps created by people in the console are not in that log.
+There is no local daily cap — creates run until Google itself answers `429`. The
+error names the rule and the exact clock time it clears. The lockout is a constant
+in [`playconsole/quota_guard.py`](playconsole/quota_guard.py) — deliberately
+**not** a setting, since no `.env` can shorten a limit Google enforces
+server-side. `--force` skips it. Apps created by people in the console are not in
+that log.
 
 ## Handoff to `deploy/`
 
@@ -232,8 +247,8 @@ exit 2, never a traceback:
 | `SPEC BLOCKED <field>` | `--spec` is missing, not JSON, or off-schema | `plan`, `preflight`, `deploy` |
 | `MANUFACTURE HALT: …` | the LLM failed or the repair loop ran out | `manufacture`, `content` |
 
-Self-contained: `pip install -r requirements.txt` is all it needs; no other repo is
-imported. The NVIDIA NIM client lives in [`deploy/llm.py`](deploy/llm.py) and the
+Self-contained: installing this repo (its `pyproject.toml`) is all it needs; no
+other repo is imported. The NVIDIA NIM client lives in [`deploy/llm.py`](deploy/llm.py) and the
 generate→validate→repair loop plus the listing checks in
 [`deploy/listing_text.py`](deploy/listing_text.py). Manufacture calls the LLM only
 for per-locale prose — title, short description, full description, release notes —
@@ -290,7 +305,7 @@ The deploy pipeline driven from a browser form instead of a JSON file — same
 `validate_input` and same `python -m deploy run`, no pipeline logic duplicated.
 
 ```bash
-python -m deploy.dashboard          # http://127.0.0.1:8770 (stdlib http.server, no framework)
+play-pipeline                       # http://127.0.0.1:8770, opened in the browser (stdlib http.server)
 kill $(lsof -ti tcp:${PLAY_DASHBOARD_PORT:-8770})   # stop it / free the port (Ctrl+C if in the foreground)
 ```
 
@@ -299,5 +314,7 @@ Fill the form or Import a `play_input.json`; **Validate** calls `/api/validate`
 writes `output/<package>-input.json` and spawns
 `python -m deploy run --input … [--plan-only] [--yes]`, streaming the stage view
 and log. Each section card is white until the validator proves it, green once it
-passes, red where a Validate flagged it. Host/port: `PLAY_DASHBOARD_HOST`,
+passes, red where a Validate flagged it. **Settings** edits the workspace's `.env`
+with the same checks every command runs at startup (the API key is never sent to
+the browser). Host/port: `--host`/`--port` or `PLAY_DASHBOARD_HOST`,
 `PLAY_DASHBOARD_PORT`.

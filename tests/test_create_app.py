@@ -252,8 +252,9 @@ def test_env_overrides_file(tmp_path=None):
 
 def test_quota_rules_pure_logic():
     """Pure decision function: no files, no clock — events + now passed directly.
-    Rule 1: 5 successful creates per rolling 24h. Rule 2: 7-day lockout after a 429."""
-    from playconsole.quota_guard import DAY, MAX_PER_DAY, WEEK, cooldown_remaining
+    The one rule: a 7-day lockout after a 429. There is no daily cap."""
+    from playconsole import quota_guard
+    from playconsole.quota_guard import DAY, WEEK, cooldown_remaining
 
     T = 1_000_000.0
     ok = lambda ts: {"ts": ts, "kind": "ok"}
@@ -262,21 +263,11 @@ def test_quota_rules_pure_logic():
     # nothing recorded → clear
     assert cooldown_remaining([], T) == (0.0, "")
 
-    # --- Rule 1: the daily cap ---
-    # 4 creates in the last 24h is still under the limit.
-    assert cooldown_remaining([ok(T - i * 3600) for i in range(4)], T) == (0.0, "")
-    # the 5th fills it: the 6th waits until the OLDEST of the five ages out.
-    five = [ok(T - i * 3600) for i in range(MAX_PER_DAY)]      # oldest at T-4h
-    rem, why = cooldown_remaining(five, T)
-    assert abs(rem - (DAY - 4 * 3600)) < 1e-6                  # 20h left
-    assert "5 apps" in why and "24h" in why
-    # a 6th create does not extend the wait — only the 5th-most-recent counts.
-    rem2, _ = cooldown_remaining(five + [ok(T - 10 * 3600)], T)
-    assert abs(rem2 - rem) < 1e-6
-    # creates older than 24h drop out of the count entirely.
-    assert cooldown_remaining([ok(T - DAY - i) for i in range(1, 9)], T) == (0.0, "")
+    # --- no daily cap: any number of successful creates, however recent, is clear ---
+    assert cooldown_remaining([ok(T - i * 60) for i in range(50)], T) == (0.0, "")
+    assert not hasattr(quota_guard, "MAX_PER_DAY")
 
-    # --- Rule 2: the 429 lockout ---
+    # --- the 429 lockout ---
     rem, why = cooldown_remaining([blocked(T - DAY)], T)
     assert abs(rem - (WEEK - DAY)) < 1e-6                      # 6 days left
     assert "429" in why
@@ -292,8 +283,8 @@ def test_quota_rules_pure_logic():
     # a 429 older than a week no longer blocks.
     assert cooldown_remaining([blocked(T - WEEK - 1)], T) == (0.0, "")
 
-    # --- both rules at once: the longer one wins, and says which it is ---
-    rem, why = cooldown_remaining(five + [blocked(T - 3600)], T)
+    # many successful creates around a 429 change nothing: the 429 alone decides.
+    rem, why = cooldown_remaining([ok(T - i * 60) for i in range(20)] + [blocked(T - 3600)], T)
     assert abs(rem - (WEEK - 3600)) < 1e-6 and "429" in why
 
 
@@ -360,8 +351,8 @@ def test_record_outcome_logs_create_step_only():
 
 
 def test_quota_rules_are_not_env_tunable():
-    """The two rules are server-side facts, not preferences: no PLAY_* var may move
-    them, and load_config must ignore the old ones rather than resurrect a field."""
+    """The lockout is a server-side fact, not a preference: no PLAY_* var may move
+    it, and load_config must ignore the old ones rather than resurrect a field."""
     os.environ["PLAY_DEVELOPER_ID"] = "123456789012345678"
     os.environ["PLAY_QUOTA_COOLDOWN"] = "120"
     os.environ["PLAY_CREATE_MIN_INTERVAL"] = "30"

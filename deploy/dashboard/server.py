@@ -8,6 +8,12 @@ Routes (JSON unless noted):
   POST /api/deploy            {input, plan_only?, yes?} -> {run_id}
   GET  /api/runs/<id>         -> {status, exit_code?, log}
   POST /api/runs/<id>/stop    -> {stopped}
+  GET  /api/settings          the .env as the Settings card shows it (secrets masked)
+  POST /api/settings          {values:{KEY: value}} -> validated, then written to .env
+
+Every request must name this machine in Host (blocks DNS rebinding), and every POST
+must be application/json from this page's own Origin (blocks another site's page
+from posting here — a plain form or text/plain POST needs no CORS preflight).
 
 Validate is the SAME validate_input the CLI runs, and Deploy runs the SAME
 `python -m deploy run` (manufacture -> app -> plan -> deploy). Nothing here
@@ -15,22 +21,27 @@ reimplements pipeline logic; it validates, launches the run, and streams its out
 """
 from __future__ import annotations
 
+import errno
 import json
 import os
 import subprocess
 import sys
 import threading
 import uuid
+import webbrowser
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
+
+import play_pipeline
+from play_pipeline import settings
 
 from ..config import OUTPUT_DIR, load_config
 from ..errors import InputBlocked
 from ..input_validator import validate_input
 
 PKG_DIR = Path(__file__).resolve().parent
-REPO_DIR = PKG_DIR.parents[1]                     # the Play-store-...-flow checkout root
-ENV_PATH = os.environ.get("PLAY_ENV", ".env")
+CODE_ROOT = PKG_DIR.parents[1]                    # the directory that holds the deploy/ package
+EXAMPLE = "focus-timer.no-aab.play.json"
 
 _RUNS: dict[str, dict] = {}                       # run_id -> {proc, log, status, exit_code}
 _LOCK = threading.Lock()
@@ -38,12 +49,32 @@ _LOCK = threading.Lock()
 
 # --------------------------------------------------------------------- stages
 
+def _env_path() -> str:
+    return str(settings.env_path())                # read per request: Settings may change PLAY_ENV's file
+
+
 def _example_input() -> dict:
-    ex = REPO_DIR / "examples" / "focus-timer.no-aab.play.json"
-    try:
-        return json.loads(ex.read_text())
-    except OSError:
-        return {}
+    pkg = Path(play_pipeline.__file__).resolve().parent
+    # The installed package carries it as play_pipeline/examples/; a checkout has it in examples/.
+    for path in (pkg / "examples" / EXAMPLE, pkg.parent / "examples" / EXAMPLE):
+        try:
+            return json.loads(path.read_text())
+        except OSError:
+            continue
+    return {}
+
+
+def _child_env() -> dict[str, str]:
+    env = {**os.environ,
+           # unbuffered: stdout (plan ops) and stderr (stage banners) then arrive in
+           # the order they were printed
+           "PYTHONUNBUFFERED": "1"}
+    # A source checkout (it has pyproject.toml) must be on the child's path for `-m
+    # deploy` to import from any workspace. An installed copy imports on its own, and
+    # putting site-packages on PYTHONPATH would rank it above the standard library.
+    if (CODE_ROOT / "pyproject.toml").is_file():
+        env["PYTHONPATH"] = os.pathsep.join(filter(None, [str(CODE_ROOT), os.environ.get("PYTHONPATH")]))
+    return env
 
 
 def _spawn_deploy(run_id: str, input_path: Path, plan_only: bool, yes: bool) -> None:
@@ -52,12 +83,10 @@ def _spawn_deploy(run_id: str, input_path: Path, plan_only: bool, yes: bool) -> 
         argv.append("--plan-only")
     if yes:
         argv.append("--yes")
-    proc = subprocess.Popen(argv, cwd=str(REPO_DIR), stdout=subprocess.PIPE,
-                            stderr=subprocess.STDOUT, text=True, bufsize=1,
-                            env={**os.environ, "PYTHONPATH": str(REPO_DIR),
-                                 # unbuffered: stdout (plan ops) and stderr (stage banners)
-                                 # then arrive in the order they were printed
-                                 "PYTHONUNBUFFERED": "1"})
+    # cwd = the workspace this dashboard runs in: the run reads the same .env and
+    # writes the same output/ and run database the dashboard does.
+    proc = subprocess.Popen(argv, cwd=os.getcwd(), stdout=subprocess.PIPE,
+                            stderr=subprocess.STDOUT, text=True, bufsize=1, env=_child_env())
     with _LOCK:
         _RUNS[run_id] = {"proc": proc, "log": [f"$ {' '.join(argv[1:])}"],
                          "status": "running", "exit_code": None}
@@ -98,6 +127,21 @@ class Handler(BaseHTTPRequestHandler):
         n = int(self.headers.get("Content-Length") or 0)
         return json.loads(self.rfile.read(n) or b"{}")
 
+    def _host_ok(self) -> bool:
+        allowed = getattr(self.server, "allowed_hosts", None)
+        if allowed is None:                        # bound to every interface on purpose
+            return True
+        return (self.headers.get("Host") or "").rsplit(":", 1)[0].lower() in allowed
+
+    def _post_ok(self) -> str | None:
+        """Why this POST is refused, or None."""
+        if not (self.headers.get("Content-Type") or "").startswith("application/json"):
+            return "POST must be application/json"
+        origin = self.headers.get("Origin")
+        if origin and origin != f"http://{self.headers.get('Host')}":
+            return f"cross-origin POST from {origin} refused"
+        return None
+
     def _file(self, path: Path, ctype: str) -> None:
         try:
             self._send(200, path.read_bytes(), ctype)
@@ -106,6 +150,8 @@ class Handler(BaseHTTPRequestHandler):
 
     # -- routing
     def do_GET(self) -> None:
+        if not self._host_ok():
+            return self._json(403, {"error": "unknown Host header"})
         p = self.path.split("?")[0]
         if p == "/":
             return self._file(PKG_DIR / "templates" / "index.html", "text/html; charset=utf-8")
@@ -117,13 +163,25 @@ class Handler(BaseHTTPRequestHandler):
             return self._send(204, b"", "image/x-icon")
         if p == "/api/defaults":
             return self._defaults()
+        if p == "/api/settings":
+            return self._json(200, settings.snapshot(settings.env_path()))
         if p.startswith("/api/runs/"):
             return self._run_status(p.rsplit("/", 1)[-1])
         self._json(404, {"error": "not found"})
 
     def do_POST(self) -> None:
+        if not self._host_ok():
+            return self._json(403, {"error": "unknown Host header"})
+        refused = self._post_ok()
+        if refused:
+            return self._json(403, {"error": refused})
         p = self.path.split("?")[0]
         try:
+            if p == "/api/settings":
+                values = self._body().get("values")
+                if not isinstance(values, dict):
+                    return self._json(400, {"error": "body must be {\"values\": {KEY: value}}"})
+                return self._json(200, settings.apply(values, settings.env_path()))
             if p == "/api/validate":
                 return self._validate()
             if p == "/api/deploy":
@@ -137,18 +195,19 @@ class Handler(BaseHTTPRequestHandler):
     # -- endpoints
     def _defaults(self) -> None:
         try:
-            cfg = load_config(ENV_PATH)
+            cfg = load_config(_env_path())
             conf = {"nvidia_model": cfg.nvidia_model, "nvidia_base_url": cfg.nvidia_base_url,
                     "service_account_json": cfg.service_account_json,
                     "have_nvidia_key": bool(cfg.nvidia_api_key)}
         except Exception as e:                     # noqa: BLE001 — a bad .env must not 500 the page
             conf = {"config_error": f"{type(e).__name__}: {e}"}
-        self._json(200, {"config": conf, "example": _example_input()})
+        self._json(200, {"config": conf, "example": _example_input(),
+                         "version": play_pipeline.__version__, "workspace": os.getcwd()})
 
     def _validate(self) -> None:
         raw = self._body().get("input", {})
         try:
-            cfg = load_config(ENV_PATH)
+            cfg = load_config(_env_path())
             validate_input(raw, cfg)
             self._json(200, {"ok": True})
         except InputBlocked as e:
@@ -159,7 +218,7 @@ class Handler(BaseHTTPRequestHandler):
         body = self._body()
         raw = body.get("input", {})
         try:
-            cfg = load_config(ENV_PATH)
+            cfg = load_config(_env_path())
             inp = validate_input(raw, cfg)
         except InputBlocked as e:
             return self._json(200, {"ok": False, "findings": [
@@ -190,17 +249,35 @@ class Handler(BaseHTTPRequestHandler):
         self._json(200, {"stopped": False})
 
 
-def main() -> None:
-    host = os.environ.get("PLAY_DASHBOARD_HOST", "127.0.0.1")
-    port = int(os.environ.get("PLAY_DASHBOARD_PORT", "8770"))
-    httpd = ThreadingHTTPServer((host, port), Handler)
-    print(f"Play deploy dashboard -> http://{host}:{port}  (Ctrl+C to stop)", flush=True)
-    print(f"  pipeline: {REPO_DIR}   env: {ENV_PATH}", flush=True)
+def serve(host: str = "127.0.0.1", port: int = 8770, open_browser: bool = False) -> int:
+    try:
+        httpd = ThreadingHTTPServer((host, port), Handler)
+    except OSError as e:
+        if e.errno != errno.EADDRINUSE:
+            raise
+        print(f"port {port} is already in use (another dashboard?). Stop it: "
+              f"kill $(lsof -ti tcp:{port})  — or use another port: --port {port + 1}", file=sys.stderr)
+        return 1
+    port = httpd.server_address[1]                 # the real one when asked for port 0
+    wildcard = host in ("0.0.0.0", "::", "")
+    httpd.allowed_hosts = None if wildcard else {"127.0.0.1", "localhost", "[::1]", host.lower()}
+    url = f"http://{'127.0.0.1' if wildcard else host}:{port}"
+    print(f"Play deploy dashboard {play_pipeline.__version__} -> {url}  (Ctrl+C to stop)", flush=True)
+    print(f"  workspace: {os.getcwd()}   .env: {settings.env_path().resolve()}", flush=True)
+    if open_browser:
+        webbrowser.open(url)
     try:
         httpd.serve_forever()
     except KeyboardInterrupt:
         print("\nstopped.")
-        httpd.shutdown()
+    finally:
+        httpd.server_close()
+    return 0
+
+
+def main() -> None:
+    raise SystemExit(serve(os.environ.get("PLAY_DASHBOARD_HOST", "127.0.0.1"),
+                           int(os.environ.get("PLAY_DASHBOARD_PORT", "8770"))))
 
 
 if __name__ == "__main__":

@@ -16,19 +16,49 @@ Last verified live: **2026-09-17**, Play Console build `play_console_ui_20260916
 
 ## 1. Install (once)
 
+One command installs the tool, asks for the settings it needs, and opens the
+dashboard. Run it in the folder that should hold `.env`, `secrets/` and `output/`
+— that folder is the tool's workspace:
+
 ```bash
-pip install -r requirements.txt
+python3 -m pip install "git+https://github.com/krish-dabhi45/Play-store-console-deployment-flow.git" && python3 -m play_pipeline
 ```
 
-Needs Python 3.10+ and Google Chrome.
+Needs Python 3.10+, Google Chrome, and a machine that can `git clone` this repo (it
+is private). The first run finds no `.env` in the folder, runs `play-pipeline setup`
+(below), then starts the dashboard and opens it in your browser.
+
+| Command | Does |
+|---|---|
+| `play-pipeline` | dashboard on `http://127.0.0.1:8770`; runs `setup` first when the folder has no `.env` |
+| `play-pipeline setup` | create or edit this folder's `.env`, question by question |
+| `play-pipeline update` | install the newest release (GitHub `main`) over this one |
+| `play-pipeline --version` | the installed version |
+| `play-pipeline --port 9000 --no-browser` | another port (also `PLAY_DASHBOARD_PORT`); do not open a browser |
+| `play-pipeline --skip-setup` | start the dashboard without a `.env` (create it from Settings) |
+
+`play-pipeline: command not found` means pip put the script in a folder that is not
+on `PATH`; `python3 -m play_pipeline …` runs the same command. The pipeline CLIs
+used in the rest of this guide (`python3 -m playconsole …`, `python3 -m deploy …`)
+come with the same install.
+
+**Working on the code** (the dev machine): from the repo root, `pip install -e .`
+(`pip install -r requirements.txt` does the same). Edits then take effect with no
+reinstall. `play-pipeline update` refuses to run on such an install unless you
+pass `--force`, because it would replace your checkout with a snapshot of `main`.
+Shipping a new version: [RELEASE.md](RELEASE.md).
 
 ## 2. Configure (once)
 
-```bash
-cp .env.example .env
-```
+`play-pipeline setup` asks for the four required settings — `PLAY_DEVELOPER_ID`,
+`PLAY_SERVICE_ACCOUNT_JSON`, `NVIDIA_API_KEY`, `NVIDIA_MODEL` — then offers the
+rest, and writes `.env` in the current folder from the template
+[`play_pipeline/env.example`](play_pipeline/env.example). Each answer is checked
+on the spot with the checks every command runs at startup; Enter keeps the value
+shown, `-` clears it, Ctrl+C writes nothing. Everything can be changed later from
+the dashboard's **Settings** card (§5.5), or by editing `.env` directly.
 
-Set these in `.env`:
+The settings this guide's app-creation steps use:
 
 | Variable | Required | Example | What it is |
 |---|---|---|---|
@@ -36,7 +66,7 @@ Set these in `.env`:
 | `PLAY_APP_PACKAGE` | **yes** (or pass `--package`) | `com.mycompany.myapp` | the app's package name — see rules below |
 | `PLAY_APP_NAME` | yes (or pass it as the argument) | `My App` | display name, max 30 characters (the console form's limit) |
 | `PLAY_LANGUAGE` | no, default `en-US` | `en-GB` | default store language, sent as-is to Google |
-| `PLAY_CDP_PORT` | no, default `9222` | `9222` | Chrome's remote-debugging port |
+| `PLAY_CDP_PORT` | no, unset = auto-discovered | `9222` | Chrome's remote-debugging port to attach to |
 | `PLAY_CREATE_TIMEOUT` | no, default `60` | `60` | seconds for the create + setup calls |
 | `PLAY_READY_TIMEOUT` | no, default `30` | `30` | seconds to wait for the new app's dashboard data after setup |
 
@@ -456,17 +486,20 @@ one deletes.
 The same pipeline, driven from a web form instead of an input file.
 
 ```bash
-python -m deploy.dashboard          # serves http://127.0.0.1:8770
+play-pipeline                       # serves http://127.0.0.1:8770 and opens it
+python -m deploy.dashboard          # the same server from a checkout; opens no browser
 ```
 
-Standard-library only (`http.server`, no web framework); it starts no browser and
-reimplements no pipeline logic. Host and port override with `PLAY_DASHBOARD_HOST`
-and `PLAY_DASHBOARD_PORT`.
+Standard-library only (`http.server`, no web framework); it reimplements no
+pipeline logic. Host and port override with `--host` / `--port` or
+`PLAY_DASHBOARD_HOST` / `PLAY_DASHBOARD_PORT`. It answers only requests whose
+`Host` names this machine, and only JSON POSTs from its own page — another
+website open in the same browser cannot drive it.
 
 **Stop it / free the port.** In the terminal that runs it, `Ctrl+C`. If it is in
-the background, or the port is stuck ("Address already in use"), kill whatever
-holds it — the command reads the port so it still works after you override
-`PLAY_DASHBOARD_PORT`:
+the background, or the port is stuck, kill whatever holds it — starting on a busy
+port prints this same command instead of a traceback. It reads the port, so it
+still works after you override `PLAY_DASHBOARD_PORT`:
 
 ```bash
 kill $(lsof -ti tcp:${PLAY_DASHBOARD_PORT:-8770})      # macOS / Linux; -ti prints just the PID
@@ -482,6 +515,16 @@ kill $(lsof -ti tcp:${PLAY_DASHBOARD_PORT:-8770})      # macOS / Linux; -ti prin
   or not yet proven, **green** = the validator passed it (or it has content and the
   latest background check found no problem), **red** = a Validate/Deploy flagged it.
   A card glows in its colour only while the pointer is over it.
+- **Settings** (sidebar → Settings) shows every `.env` setting grouped as in the
+  template, with its description, a **required** tag on the four a full run
+  needs, and **environment overrides** on any key also set in the dashboard's own
+  environment (the `.env` value is ignored while it is). **Save settings** (or
+  Enter) checks the values with the same code every command runs at startup; one
+  invalid value and nothing is written. The API key is never sent to the browser —
+  only a mask — and a blank key field keeps the saved key. A missing required
+  setting or a service-account path with no key file behind it is a warning, not
+  a block, and also shows as a banner at the top of the page. The next Validate or
+  Deploy reads the new values; no restart.
 - **Validate** runs the CLI's `validate_input` (`POST /api/validate`) and pops the
   result — the passing summary, or every issue with its field. Nothing is sent to
   Google.
@@ -499,15 +542,17 @@ attempt made while limited restarts Google's window.
 
 The tool records every `createAppV2` outcome in `PLAY_CREATE_HISTORY`
 (`secrets/create_history.json`) and refuses locally — exit `4`, before Chrome or
-Google is touched — on either of two rules:
+Google is touched — on one rule:
 
 | Rule | Refuses when | Clears |
 |---|---|---|
-| **5 per day** | 5 successful creates already fall inside the last 24 hours | when the oldest of those 5 turns 24 h old |
 | **7-day lockout** | `createAppV2` answered `429` within the last 7 days | 7 days after that 429 |
 
-Whichever wait is longer applies, and the message names the rule and the exact
-clock time it clears, e.g.:
+There is **no local daily cap**: the tool creates as many apps a day as you ask
+it to, until Google itself answers `429`. Successful creates are still written to
+the log, but no rule reads them.
+
+The message names the rule and the exact clock time it clears, e.g.:
 
 ```
 error: skipping create — createAppV2 returned HTTP 429 on Fri 18 Sep 11:49; this
@@ -518,11 +563,10 @@ The 429 lockout is **flat, not escalating**, and a later successful create does 
 lift it — a 429 means the account's window is spent, and re-probing it early is what
 keeps it spent.
 
-Both numbers live as `MAX_PER_DAY` and `LOCKOUT_SECONDS` in
-`playconsole/quota_guard.py`. They are **constants, not settings**: they model a
-limit Google enforces server-side, so there is no `.env` var to widen them — only
-`PLAY_CREATE_HISTORY`, which says where the log goes. `--force` skips both for one
-run.
+The lockout lives as `LOCKOUT_SECONDS` in `playconsole/quota_guard.py`. It is a
+**constant, not a setting**: it models a limit Google enforces server-side, so
+there is no `.env` var to shorten it — only `PLAY_CREATE_HISTORY`, which says
+where the log goes. `--force` skips it for one run.
 
 Only this tool's own creates are in that log; apps people create by hand in the
 console spend the same Google quota but are invisible here.
@@ -552,10 +596,11 @@ that hit real Chrome or real Google (run deliberately, on a throwaway app).
 Chrome and the Google APIs are stubbed, so nothing is sent anywhere.
 
 ```bash
-python -m pytest tests/                                  # whole suite: 299 pass, 1 skipped (the live dry-run below)
-python -m pytest tests/deploy/                           # the deploy pipeline only (258)
+python -m pytest tests/                                  # whole suite: 369 pass, 1 skipped (the live dry-run below)
+python -m pytest tests/deploy/                           # the deploy pipeline only (279)
 python -m pytest tests/deploy/test_e2e_flow.py           # the e2e chain, input -> manufacture -> plan -> deploy -> commit (12)
-python -m pytest tests/test_create_app.py tests/test_app_content.py   # the create path (26 + 14)
+python -m pytest tests/test_create_app.py tests/test_app_content.py   # the create path (26 + 16)
+python -m pytest tests/test_settings.py tests/test_play_pipeline.py   # play-pipeline: .env settings, setup, update, package manifest, dashboard guard (33 + 16)
 ```
 
 **`test_e2e_flow.py` is the automated end-to-end test.** It drives the real CLI
@@ -661,7 +706,6 @@ call 4 answers `403`, so the run ends with exit 3 — expected.
 | `the create call did not return within …s` (exit 1) | no response and no app id recorded | check the console app list before re-running |
 | `createAppV2 failed (HTTP 429 …)` (exit 1) | Google's per-account create limit | the guard now records this and blocks for 7 days (exit 4) — see §6 |
 | `skipping create — createAppV2 returned HTTP 429 on …` (exit 4) | 7-day lockout rule, nothing was sent | wait until the printed time, or `--force` (§6) |
-| `skipping create — 5 apps already created in the last 24h …` (exit 4) | daily-cap rule, nothing was sent | wait until the printed time, or `--force` (§6) |
 | `session login required` (exit 2) | the attached Chrome is not signed in (login page, or no `SAPISID` cookie) | sign in at `play.google.com/console` in that Chrome (§3) |
 | `the Play Console tab did not finish loading` (exit 1) | the console page did not load within 30 s | check the network / that `play.google.com` opens in that Chrome, then re-run — nothing was sent |
 | `no Chrome with remote debugging found` (exit 2) | nothing is listening on `PLAY_CDP_PORT` and no `DevToolsActivePort` file was found | do §3 |

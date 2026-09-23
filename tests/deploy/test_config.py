@@ -1,4 +1,5 @@
-"""`cp .env.example .env` must give a config that loads.
+"""A .env created from the template (play_pipeline/env.example — what `play-pipeline
+setup` and the dashboard's Settings write) must give a config that loads.
 
 python-dotenv reads `KEY=   # note` as the literal value '# note', so no key with
 an empty value may carry an inline comment: `LLM_MAX_TOKENS=  # ...` made every
@@ -15,7 +16,7 @@ import pytest
 from deploy.config import _ENV, load_config
 
 ROOT = Path(__file__).parents[2]
-ENV_EXAMPLE = ROOT / ".env.example"
+ENV_EXAMPLE = ROOT / "play_pipeline" / "env.example"
 
 
 def test_env_example_loads(tmp_path, monkeypatch):

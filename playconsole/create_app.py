@@ -87,9 +87,9 @@ class PackageUnavailable(PlayConsoleError):
 
 
 class QuotaCooldown(PlayConsoleError):
-    """Refused locally, BEFORE touching Chrome or Google: this account has hit one of
-    the two quota rules in quota_guard.py (5 creates per 24h, or a 7-day lockout after
-    a 429), so attempting now would only earn a server 429 and lengthen the window.
+    """Refused locally, BEFORE touching Chrome or Google: this account is inside the
+    7-day lockout after a createAppV2 429 (quota_guard.py), so attempting now would
+    only earn another server 429 and lengthen the window.
     Carries the seconds to wait. Bypass with force=True."""
     def __init__(self, wait_seconds: float, reason: str):
         self.wait_seconds = wait_seconds

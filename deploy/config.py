@@ -17,7 +17,10 @@ from pydantic import BaseModel, ValidationError as PydanticError, field_validato
 import envfile
 
 _TRACKS = {"internal", "alpha", "beta", "production"}
-OUTPUT_DIR = Path(__file__).resolve().parents[1] / "output"   # repo-anchored, not cwd
+# The folder the tool is run from is its workspace (.env, secrets/, the run database
+# and this output dir all live there), so an installed copy writes next to the user's
+# .env, never into site-packages.
+OUTPUT_DIR = Path.cwd() / "output"
 
 
 class ConfigError(Exception):
@@ -84,7 +87,14 @@ def load_config(env_path: str = ".env") -> DeployConfig:
     A bad value is a ConfigError naming its environment variable, not a pydantic
     traceback: a typo in .env otherwise breaks every command with a stack trace
     that never mentions the line to fix."""
-    raw = envfile.collect(env_path, _ENV)
+    return config_from(envfile.collect(env_path, _ENV))
+
+
+def config_from(raw: dict[str, str]) -> DeployConfig:
+    """Validate {field: raw string} (as envfile.collect returns it). Split out of
+    load_config so the Settings page checks proposed values with this exact code,
+    without the process environment overriding them."""
+    raw = dict(raw)
     if "require_approval" in raw:
         raw["require_approval"] = str(raw["require_approval"]).strip().lower() in {"1", "true", "yes", "on"}
     try:
