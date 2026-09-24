@@ -28,7 +28,6 @@ from . import __version__, settings, setup_wizard
 _REPO = "git+https://github.com/krish-dabhi45/Play-store-console-deployment-flow.git"
 _DIST = "play-pipeline"
 _ON_WINDOWS = os.name == "nt"
-_HANDOFF_WAIT = 30.0     # seconds the handed-off update waits for play-pipeline.exe to exit
 
 
 def _install_kind() -> tuple[str, str]:
@@ -133,68 +132,24 @@ def _in_use(path: str) -> bool:
     return _delete_access_error(path) == 32
 
 
-def _running_from(exe: str) -> bool:
-    """Is this process the one play-pipeline.exe started? pip's generated script
-    strips ".exe" from sys.argv[0] before calling main() (sys.argv[0] =
-    re.sub(r'(-script\\.pyw|\\.exe)?$', '', sys.argv[0])), so a run from the .exe
-    sees its path without the suffix; comparing against the .exe path itself never
-    matched, and 0.0.4 ran pip from inside the running .exe."""
-    here = os.path.normcase(os.path.abspath(sys.argv[0]))
-    return here in (os.path.normcase(exe), os.path.normcase(os.path.splitext(exe)[0]))
-
-
 def _quoted(path: str) -> str:
     return f'"{path}"' if " " in path else path
 
 
-def _hand_off_update(force: bool) -> int:
-    """`play-pipeline update` typed on Windows: play-pipeline.exe is running this
-    very command, and pip must remove it, which Windows refuses (WinError 32). pip
-    removes the old version file by file, site-packages first (sorted paths: Lib
-    before Scripts), and its rollback does not cover the removal step, so the
-    failure left the package deleted and the .exe behind.
-
-    So pip runs in a separate python.exe, started now, that waits until
-    play-pipeline.exe has exited. It is not ended with it: the launcher puts only
-    its direct child in its kill-on-close job, with JOB_OBJECT_LIMIT_SILENT_BREAKAWAY_OK,
-    so processes that child starts are outside the job (distlib PC/launcher.c,
-    run_child)."""
-    cmd = [sys.executable, "-m", "play_pipeline", "update", "--handed-off"] + (["--force"] if force else [])
-    # The child's working directory: `-m` puts it first on sys.path, and Windows
-    # will not move a folder that is a process's working directory. Measured on
-    # windows-latest: the user's folder can hold a play_pipeline checkout, whose code
-    # then runs instead of this install (run 35983555339); an editable install's
-    # folder IS the checkout; and a --user site-packages holding only this package
-    # is moved whole by pip, which failed while it was the child's cwd and left the
-    # package half-removed (run 35987347691). A new empty folder is none of these.
-    import tempfile
-    child = subprocess.Popen(cmd, cwd=tempfile.mkdtemp(prefix="play-pipeline-update-"))
-    print(f"Windows cannot replace play-pipeline.exe while it runs this command, so the update "
-          f"continues in {sys.executable} (pid {child.pid}) as soon as this command exits. Its "
-          "output follows below, after your prompt returns; the update is done at the line "
-          "`was play-pipeline …, now …`.", flush=True)
-    return 0
-
-
-def _wait_until_free(exe: str, timeout: float) -> bool:
-    deadline = time.monotonic() + timeout
-    while _in_use(exe):
-        if time.monotonic() >= deadline:
-            return False
-        time.sleep(0.2)
-    return True
-
-
-def _windows_lock_refusal(exe: str | None, handed_off: bool) -> str | None:
-    """Why pip must not start, or None: another process (a dashboard started with
-    `play-pipeline`) is running play-pipeline.exe. Checked before pip touches
-    anything, so a refusal changes nothing."""
-    if not exe or _wait_until_free(exe, _HANDOFF_WAIT if handed_off else 0):
+def _windows_lock_refusal(exe: str | None) -> str | None:
+    """Why pip must not start, or None. pip moves play-pipeline.exe during an
+    upgrade. This process no longer holds it (play_pipeline._drop_launcher_zip),
+    and a running .exe that no Python process holds open can be moved. Another
+    process can still hold it: a dashboard or run started by play-pipeline 0.0.5 or
+    older, whose metadata lookups kept the .exe open. pip would then remove the
+    package from site-packages and fail on the .exe, so this is checked first and a
+    refusal changes nothing."""
+    if not exe or not _in_use(exe):
         return None
-    after = f" {_HANDOFF_WAIT:.0f}s after `play-pipeline update` exited" if handed_off else ""
-    return (f"Nothing was changed. {exe} is still in use{after}, by another process — usually a "
-            "dashboard started with `play-pipeline`. Windows cannot replace a running .exe. Stop "
-            "the dashboard (Ctrl+C in its window), then run `play-pipeline update` again.")
+    return (f"Nothing was changed. {exe} is held open by another process: a dashboard or "
+            "run started by play-pipeline 0.0.5 or older. Windows cannot move a file that "
+            "is held open. Stop it (Ctrl+C in its window), then run `play-pipeline update` "
+            "again.")
 
 
 def _path_hint(folder: str) -> str:
@@ -221,7 +176,7 @@ def _run_installed(*args: str) -> subprocess.CompletedProcess:
         return subprocess.run([sys.executable, *args], cwd=empty, capture_output=True, text=True)
 
 
-def update(force: bool, handed_off: bool = False) -> int:
+def update(force: bool) -> int:
     kind, where = _install_kind()
     if kind == "source":
         print("play-pipeline is not pip-installed in this Python — this is a source checkout. "
@@ -233,10 +188,7 @@ def update(force: bool, handed_off: bool = False) -> int:
               "taking effect. Update the checkout with git instead, or pass --force.", file=sys.stderr)
         return 2
     if _ON_WINDOWS:
-        exe = _launcher_exe()
-        if not handed_off and exe and _running_from(exe):
-            return _hand_off_update(force)
-        refusal = _windows_lock_refusal(exe, handed_off)
+        refusal = _windows_lock_refusal(_launcher_exe())
         if refusal:
             print(refusal, file=sys.stderr)
             return 2
@@ -282,7 +234,6 @@ def main(argv: list[str] | None = None) -> int:
     sub.add_parser("setup", help="set the .env in the terminal instead of the dashboard")
     up = sub.add_parser("update", help="install the newest release from GitHub main")
     up.add_argument("--force", action="store_true", help="update even an editable (dev checkout) install")
-    up.add_argument("--handed-off", action="store_true", help=argparse.SUPPRESS)
 
     # stderr, before parse_args: `--version` exits inside it, and `update` reads the
     # version from stdout.
@@ -294,7 +245,7 @@ def main(argv: list[str] | None = None) -> int:
     if a.command == "setup":
         return setup_wizard.run()
     if a.command == "update":
-        return update(a.force, a.handed_off)
+        return update(a.force)
 
     # The dashboard asks for the required settings (its setup screen opens on load
     # until they are saved); the terminal only says what is missing and where.

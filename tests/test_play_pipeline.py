@@ -5,6 +5,7 @@ import json
 import os
 import re
 import socket
+import sys
 import threading
 from pathlib import Path
 
@@ -259,96 +260,35 @@ def windows_install(tmp_path, monkeypatch):
     return exe, pip_calls
 
 
-def _locked(monkeypatch, exe, times=None):
-    """What Windows answers while a process runs the .exe: DELETE access refused with
-    ERROR_SHARING_VIOLATION (32), measured on windows-latest. `times`: locked for
-    that many checks (the launcher exiting), else for good (a dashboard running)."""
-    left = [times]
-
+def _locked(monkeypatch, exe):
+    """What Windows answers while another process holds the .exe open: DELETE access
+    refused with ERROR_SHARING_VIOLATION (32), measured on windows-latest."""
     def answer(path):
         assert path == str(exe)
-        if left[0] is None:
-            return 32
-        left[0] -= 1
-        return 32 if left[0] >= 0 else 0
+        return 32
     monkeypatch.setattr(cli, "_delete_access_error", answer)
 
 
-# pip's generated script strips ".exe" before main(): sys.argv[0] is this, measured
-# on windows-latest inside a real play-pipeline.exe run.
-def _argv0(exe):
-    return str(exe)[:-len(".exe")]
-
-
-def test_update_typed_as_play_pipeline_hands_pip_to_python_and_returns(windows_install, monkeypatch, capsys):
-    """2026-09-24: pip removed site-packages, then hit WinError 32 on the running
-    play-pipeline.exe, leaving `No module named 'play_pipeline'`. Now the exe never
-    runs pip: it starts python.exe to do it and exits, releasing the file."""
+def test_typed_update_on_windows_runs_pip_itself_and_waits_for_it(windows_install, monkeypatch):
+    """The command ends when the update does, with pip's exit code: this process no
+    longer holds its own .exe (play_pipeline._drop_launcher_zip), so pip can move it."""
     exe, pip_calls = windows_install
-    _locked(monkeypatch, exe)
-    monkeypatch.setattr(cli.sys, "argv", [_argv0(exe), "update"])
-    started = []
-    monkeypatch.setattr(cli.subprocess, "Popen",
-                        lambda cmd, cwd: started.append((cmd, cwd)) or type("P", (), {"pid": 4242})())
+    monkeypatch.setattr(cli.sys, "argv", [str(exe)[:-4], "update"])   # what pip's launcher leaves
+    monkeypatch.setattr(cli.subprocess, "Popen", lambda *a, **k: pytest.fail("nothing is handed off"))
     assert cli.update(force=False) == 0
-    assert pip_calls == []
-    (cmd, cwd), = started
-    assert cmd == [cli.sys.executable, "-m", "play_pipeline", "update", "--handed-off"]
-    # a new empty folder: never the user's folder (a checkout there would run instead
-    # of this install), never the checkout of an editable install, never a
-    # site-packages pip may move whole (Windows refuses to move a process's cwd)
-    assert Path(cwd).is_dir() and not any(Path(cwd).iterdir())
-    assert Path(cwd).resolve() not in Path(cli.__file__).resolve().parents
-    assert "pid 4242" in capsys.readouterr().out
-
-
-def test_force_is_passed_to_the_handed_off_update(windows_install, monkeypatch):
-    exe, _ = windows_install
-    monkeypatch.setattr(cli.sys, "argv", [_argv0(exe), "update", "--force"])
-    started = []
-    monkeypatch.setattr(cli.subprocess, "Popen", lambda cmd, cwd: started.append(cmd) or type("P", (), {"pid": 1})())
-    cli.update(force=True)
-    assert started[0][-2:] == ["--handed-off", "--force"]
-
-
-def test_handed_off_update_waits_for_the_exe_to_be_released_then_runs_pip(windows_install, monkeypatch):
-    exe, pip_calls = windows_install
-    _locked(monkeypatch, exe, times=3)                       # the launcher takes a moment to exit
-    monkeypatch.setattr(cli.sys, "argv", ["-m", "update", "--handed-off"])
-    monkeypatch.setattr(cli.time, "sleep", lambda s: None)
-    assert cli.update(force=False, handed_off=True) == 0
     assert pip_calls == [[cli.sys.executable, "-m", "pip", "install", "--upgrade", cli._REPO]]
+    monkeypatch.setattr(cli.subprocess, "call", lambda cmd: 1)
+    assert cli.update(force=False) == 1                                 # pip's failure is the exit code
 
 
-def test_handed_off_update_changes_nothing_while_a_dashboard_keeps_the_exe(windows_install, monkeypatch, capsys):
+def test_update_refuses_while_another_process_holds_the_exe(windows_install, monkeypatch, capsys):
+    """A dashboard or run started by 0.0.5 or older keeps the .exe open; pip would
+    remove the package and then fail on the .exe. Nothing may change."""
     exe, pip_calls = windows_install
     _locked(monkeypatch, exe)
-    monkeypatch.setattr(cli.sys, "argv", ["-m", "update", "--handed-off"])
-    monkeypatch.setattr(cli, "_HANDOFF_WAIT", 0.3)
-    assert cli.update(force=False, handed_off=True) == 2 and pip_calls == []
-    err = capsys.readouterr().err
-    assert "Nothing was changed" in err and "dashboard" in err
-
-
-def test_update_via_python_refuses_while_a_dashboard_holds_the_exe(windows_install, monkeypatch, capsys):
-    exe, pip_calls = windows_install
-    _locked(monkeypatch, exe)
-    monkeypatch.setattr(cli.sys, "argv", ["-m", "update"])          # py -m play_pipeline update
     assert cli.update(force=False) == 2 and pip_calls == []
-    assert "still in use, by another process" in capsys.readouterr().err
-
-
-def test_update_through_python_with_the_exe_free_runs_pip(windows_install, monkeypatch):
-    exe, pip_calls = windows_install
-    monkeypatch.setattr(cli.sys, "argv", ["-m", "update"])
-    assert cli.update(force=False) == 0
-    assert pip_calls == [[cli.sys.executable, "-m", "pip", "install", "--upgrade", cli._REPO]]
-
-
-def test_hidden_handed_off_flag_reaches_update(monkeypatch):
-    seen = []
-    monkeypatch.setattr(cli, "update", lambda force, handed_off: seen.append((force, handed_off)) or 0)
-    assert cli.main(["update", "--handed-off"]) == 0 and seen == [(False, True)]
+    err = capsys.readouterr().err
+    assert "Nothing was changed" in err and "0.0.5 or older" in err
 
 
 def test_in_use_only_for_a_sharing_violation(monkeypatch):
@@ -357,14 +297,6 @@ def test_in_use_only_for_a_sharing_violation(monkeypatch):
     for err, expected in ((32, True), (5, False), (0, False)):
         monkeypatch.setattr(cli, "_delete_access_error", lambda path, err=err: err)
         assert cli._in_use("x.exe") is expected
-
-
-def test_running_from_the_exe_matches_the_path_pip_leaves_in_argv(monkeypatch, tmp_path):
-    exe = str(tmp_path / "Scripts" / "play-pipeline.exe")
-    for argv0, expected in ((exe[:-4], True), (exe, True),
-                            (str(tmp_path / "Lib" / "play_pipeline" / "__main__.py"), False)):
-        monkeypatch.setattr(cli.sys, "argv", [argv0, "update"])
-        assert cli._running_from(exe) is expected, argv0
 
 
 def test_a_failed_pip_run_names_its_own_error_and_checks_the_install(monkeypatch, capsys):
@@ -485,3 +417,32 @@ def test_the_after_checks_ask_the_install_not_a_checkout_in_the_users_folder(mon
     seen.clear()
     cli.update(force=False)
     assert seen[0][0] == ["-c", "import play_pipeline"] and seen[0][2] == []
+
+
+def test_a_run_from_the_launcher_does_not_keep_the_exe_open(tmp_path):
+    """pip's Windows launcher runs `python play-pipeline.exe` (the .exe is a zip holding
+    __main__.py, first on sys.path). importlib.metadata kept every zip on sys.path
+    open for the life of the process, and that handle made Windows refuse to move the
+    .exe (WinError 32; windows-latest run 35996424001). Run the same way here: after
+    our metadata lookups and pydantic models, the .exe is off sys.path and no ZipFile
+    holds it."""
+    import subprocess, textwrap, zipfile
+    exe = tmp_path / "play-pipeline.exe"
+    with zipfile.ZipFile(exe, "w") as z:
+        z.writestr("__main__.py", textwrap.dedent("""
+            import gc, json, os, sys, zipfile
+            import importlib.metadata as md
+            from play_pipeline.__main__ import main      # what pip's launcher script imports
+            list(md.distributions())                     # our lookups; pydantic's plugin scan
+            import deploy.spec                           # builds pydantic models
+            here = os.path.normcase(sys.argv[0])
+            held = [o.filename for o in gc.get_objects()
+                    if isinstance(o, zipfile.ZipFile) and o.fp and os.path.normcase(o.filename or "") == here]
+            print(json.dumps({"on_path": any(os.path.normcase(str(p)) == here for p in sys.path),
+                              "held": held}))
+        """))
+    env = {**os.environ, "PYTHONPATH": str(ROOT)}
+    out = subprocess.run([sys.executable, str(exe)], env=env, cwd=tmp_path,
+                         capture_output=True, text=True)
+    assert out.returncode == 0, out.stderr
+    assert json.loads(out.stdout.splitlines()[-1]) == {"on_path": False, "held": []}

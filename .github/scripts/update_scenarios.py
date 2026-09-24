@@ -164,7 +164,7 @@ def typed_upgrade():
     pip("install", OLD, check=True)
     ws, files = workspace()
     rc, out = sh([script(), "update"], cwd=ws)
-    expect_upgraded(out, rc, script(), handed_off=WIN)
+    expect_upgraded(out, rc, script(), handed_off=False)
     untouched(ws, files)
 
 
@@ -197,10 +197,10 @@ def from_checkout_folder():
     pip("install", OLD, check=True)
     rc, out = sh([script(), "update"], cwd=CHECKOUT)
     assert "source checkout" not in out, "the update ran the checkout's code, not the install"
-    expect_upgraded(out, rc, script(), handed_off=WIN)
+    expect_upgraded(out, rc, script(), handed_off=False)
 
 
-@scenario("update while a dashboard started with play-pipeline runs")
+@scenario("update while a dashboard of this version runs: goes through, the dashboard keeps running")
 def dashboard_running():
     clean()
     pip("install", OLD, check=True)
@@ -208,38 +208,46 @@ def dashboard_running():
     port = 8799
     dash = subprocess.Popen([str(script()), "--no-browser", "--port", str(port)], cwd=ws,
                             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    api = f"http://127.0.0.1:{port}/api/defaults"
     try:
         for _ in range(60):
             try:
-                urllib.request.urlopen(f"http://127.0.0.1:{port}/api/defaults", timeout=2).read()
+                urllib.request.urlopen(api, timeout=2).read()
                 break
             except OSError:
                 time.sleep(0.5)
         else:
             raise AssertionError("dashboard did not come up")
-        if WIN:
-            rc, out = sh([PY, "-m", "play_pipeline", "update"], cwd=ws)
-            assert rc == 2 and "Nothing was changed" in out, f"python -m update ran with the .exe held (exit {rc})"
-            assert [v for v, _ in installed()] == ["0.0.0"], f"install changed: {installed()}"
-            t0 = time.monotonic()
-            rc, out = sh([script(), "update"], cwd=ws)
-            waited = time.monotonic() - t0
-            assert re.search(r"continues in .+ \(pid \d+\)", out), "no hand-off"
-            assert "Nothing was changed" in out and "30s after" in out, "handed-off update did not refuse"
-            assert waited >= 25, f"handed-off update refused after {waited:.0f}s, not after waiting"
-            assert "WinError 32" not in out
-            assert [v for v, _ in installed()] == ["0.0.0"], f"install changed: {installed()}"
-        else:
-            rc, out = sh([script(), "update"], cwd=ws)
-            expect_upgraded(out, rc, script(), handed_off=False)
-            assert "Restart any running dashboard" in out
+        rc, out = sh([script(), "update"], cwd=ws)
+        expect_upgraded(out, rc, script(), handed_off=False)
+        assert "Restart any running dashboard" in out
+        running = json.loads(urllib.request.urlopen(api, timeout=5).read())["version"]
+        assert running == "0.0.0", f"the running dashboard reports {running}, want its own 0.0.0"
     finally:
         dash.terminate()
         dash.wait(30)
-    if WIN:                                            # dashboard gone: now it goes through
+
+
+@scenario("another process holds play-pipeline.exe open (as 0.0.5-and-older dashboards did): nothing changes")
+def exe_held_open():
+    if not WIN:
+        raise Skip("Windows only: macOS lets pip replace an open file")
+    clean()
+    pip("install", OLD, check=True)
+    holder = subprocess.Popen([PY, "-c", "import sys, time; f = open(sys.argv[1], 'rb'); time.sleep(600)",
+                               str(script())])
+    try:
         time.sleep(2)
-        rc, out = sh([script(), "update"], cwd=ws)
-        expect_upgraded(out, rc, script(), handed_off=True)
+        rc, out = sh([script(), "update"])
+        assert rc == 2 and "Nothing was changed" in out, f"exit {rc}"
+        assert "WinError 32" not in out and "$ " not in out.split("Nothing was changed")[0], "pip ran"
+        assert [v for v, _ in installed()] == ["0.0.0"], f"install changed: {installed()}"
+        assert version_of(script()) == "0.0.0"
+    finally:
+        holder.kill()
+        holder.wait(30)
+    rc, out = sh([script(), "update"])                  # released: now it goes through
+    expect_upgraded(out, rc, script(), handed_off=False)
 
 
 @scenario("pip cannot clone the repo (no GitHub access): install left intact")
@@ -254,10 +262,8 @@ def pip_failure():
     rc, out = sh([script(), "update"], env=env)
     assert "update failed (pip exit" in out, "pip failure not reported"
     assert "removed the installed package" not in out, "reported the package removed"
-    if WIN:
-        assert rc == 0 and re.search(r"continues in", out), f"exit {rc}"
-    else:
-        assert rc != 0, "a failed update exited 0"
+    assert rc != 0, "a failed update exited 0"
+    assert "continues in" not in out, "handed off"
     assert [v for v, _ in installed()] == ["0.0.0"], f"install changed: {installed()}"
     assert version_of(script()) == "0.0.0"
 
@@ -270,8 +276,7 @@ def editable():
     assert rc == 2 and "editable install" in out, f"exit {rc}"
     rc, out = sh([script(), "update", "--force"])
     assert rc == 0 and "WinError 32" not in out, f"exit {rc}"
-    if WIN:
-        assert re.search(r"continues in .+ \(pid \d+\)", out), "no hand-off"
+    assert "continues in" not in out, "handed off"
     assert f"now play-pipeline {MAIN}" in out
     have = installed()
     assert [v for v, _ in have] == [MAIN], f"installed afterwards: {have}"
@@ -294,7 +299,7 @@ def venv():
     pip("install", OLD, py=vpy, check=True)
     vscript = script(py_scripts=env_dir / ("Scripts" if WIN else "bin"))
     rc, out = sh([vscript, "update"])
-    expect_upgraded(out, rc, vscript, handed_off=WIN, py=vpy)
+    expect_upgraded(out, rc, vscript, handed_off=False, py=vpy)
     assert installed() == [], "the venv update leaked into the base interpreter"
 
 
@@ -305,7 +310,7 @@ def user_install():
     uscript = script(user_scheme())
     assert uscript.exists(), f"--user install did not put the command at {uscript}"
     rc, out = sh([uscript, "update"])
-    expect_upgraded(out, rc, uscript, handed_off=WIN)
+    expect_upgraded(out, rc, uscript, handed_off=False)
     have = installed()
     usersite = os.path.normcase(sysconfig.get_path("purelib", user_scheme()))
     assert all(os.path.normcase(loc).startswith(usersite) for _, loc in have), \
@@ -337,10 +342,12 @@ def older_releases_update():
                 check=True)
             assert [v for v, _ in installed()] == [prev], f"installed {installed()}, want {prev}"
             ws, files = workspace()
-            documented_py_m = WIN and tuple(int(x) for x in prev.split(".")) <= (0, 0, 3)
+            v = tuple(int(x) for x in prev.split("."))
+            documented_py_m = WIN and v <= (0, 0, 3)
             cmd = [PY, "-m", "play_pipeline", "update"] if documented_py_m else [script(), "update"]
             rc, out = sh(cmd, cwd=ws)
-            expect_upgraded(out, rc, script(), handed_off=WIN and not documented_py_m, old=prev)
+            # 0.0.4 and 0.0.5 hand pip to python.exe on Windows (their own updater)
+            expect_upgraded(out, rc, script(), handed_off=WIN and (0, 0, 4) <= v <= (0, 0, 5), old=prev)
             untouched(ws, files)
         except Exception as e:                      # noqa: BLE001 — try every release, then report
             traceback.print_exc()
@@ -353,7 +360,7 @@ if __name__ == "__main__":
     OLD = build_wheel("0.0.0")
     print(f"\nmain carries {MAIN}; the updater under test is this commit, installed as 0.0.0 ({OLD.name})")
     for s in (typed_upgrade, same_version, via_python, from_checkout_folder, dashboard_running,
-              pip_failure, editable, source_checkout, venv, user_install, older_releases_update):
+              exe_held_open, pip_failure, editable, source_checkout, venv, user_install, older_releases_update):
         s()
     clean()
     print(f"\n{'=' * 78}\nRESULTS ({'Windows' if WIN else sys.platform}, Python {sys.version.split()[0]})")
