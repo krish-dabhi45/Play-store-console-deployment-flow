@@ -122,7 +122,7 @@ def version_of(cmd: Path) -> str:
     return m.group(1)
 
 
-def no_leftovers(cmd: Path) -> None:
+def no_leftovers(cmd: Path, py=PY) -> None:
     """Windows: nothing an update leaves behind survives the next start: the renamed
     .exe (play-pipeline.exe.<pid>.old) is deleted then, and pip never had to move the
     running .exe into a temp folder it could not clean (~cripts for --user)."""
@@ -131,7 +131,7 @@ def no_leftovers(cmd: Path) -> None:
     # A start of THIS commit's code deletes .old files no process runs. The install is
     # main's version after `update`, which may predate that cleanup, so the start
     # runs the checkout's code against the installed package's files.
-    rc, _ = sh([PY, "-m", "play_pipeline", "--version"], env={**os.environ, "PYTHONPATH": str(CHECKOUT)})
+    rc, _ = sh([py, "-m", "play_pipeline", "--version"], env={**os.environ, "PYTHONPATH": str(CHECKOUT)})
     assert rc == 0, "a start from the checkout failed"
     left = sorted(p.name for p in cmd.parent.glob(cmd.name + ".*.old"))
     assert left == [], f"left next to {cmd.name}: {left}"
@@ -155,7 +155,7 @@ def expect_upgraded(out: str, rc: int, cmd: Path, *, handed_off: bool, py=PY, ol
     assert [v for v, _ in have] == [MAIN], f"installed afterwards: {have} (want exactly one {MAIN})"
     assert version_of(cmd) == MAIN, f"{cmd} does not report {MAIN}"
     if leftovers_checked:
-        no_leftovers(cmd)
+        no_leftovers(cmd, py)
 
 
 class Skip(Exception):
