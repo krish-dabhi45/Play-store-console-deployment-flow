@@ -152,6 +152,41 @@ def _windows_lock_refusal(exe: str | None) -> str | None:
             "again.")
 
 
+def _move_exe_aside(exe: str) -> str | None:
+    """Rename the running play-pipeline.exe to play-pipeline.exe.<pid>.old before pip
+    runs; return the new name, or None if it could not be moved (pip then moves it
+    itself). Windows lets a running .exe be renamed but not deleted, so when pip
+    moved it into its own temp folder it could not delete it afterwards: every
+    update printed "Failed to remove contents in a temporary directory", and a
+    --user install, whose Scripts folder holds only this .exe, was left with a
+    ~cripts folder (windows-latest, run 35997448389). With the .exe already gone,
+    pip has nothing of it to move and writes a fresh one."""
+    aside = f"{exe}.{os.getpid()}.old"
+    try:
+        os.rename(exe, aside)
+    except OSError:
+        return None
+    return aside
+
+
+def _remove_old_exes() -> None:
+    """Delete the play-pipeline.exe.<pid>.old files earlier updates left. One whose
+    process still runs cannot be deleted yet; it goes on a later start."""
+    exe = _launcher_exe()
+    if not exe:
+        return
+    folder, name = os.path.split(exe)
+    try:
+        leftovers = [f for f in os.listdir(folder) if f.startswith(name + ".") and f.endswith(".old")]
+    except OSError:
+        return
+    for f in leftovers:
+        try:
+            os.remove(os.path.join(folder, f))
+        except OSError:
+            pass
+
+
 def _path_hint(folder: str) -> str:
     if os.name == "nt":
         fix = ("  [Environment]::SetEnvironmentVariable('Path', "
@@ -187,8 +222,9 @@ def update(force: bool) -> int:
               "with a snapshot of GitHub main, and edits in that checkout would silently stop "
               "taking effect. Update the checkout with git instead, or pass --force.", file=sys.stderr)
         return 2
-    if _ON_WINDOWS:
-        refusal = _windows_lock_refusal(_launcher_exe())
+    exe = _launcher_exe() if _ON_WINDOWS else None
+    if exe:
+        refusal = _windows_lock_refusal(exe)
         if refusal:
             print(refusal, file=sys.stderr)
             return 2
@@ -197,7 +233,10 @@ def update(force: bool) -> int:
     user = ["--user"] if _in_user_site() else []
     cmd = [sys.executable, "-m", "pip", "install", "--upgrade", *user, _REPO]
     print("$ " + " ".join(cmd), flush=True)
+    aside = _move_exe_aside(exe) if exe else None
     rc = subprocess.call(cmd)
+    if aside and not os.path.exists(exe):
+        os.rename(aside, exe)          # pip wrote no new .exe: the command stays where it was
     if rc:
         print(f"update failed (pip exit {rc}); pip's ERROR line above says why. If pip could not "
               f"clone the repo, this machine needs GitHub access: `git ls-remote "
@@ -241,6 +280,9 @@ def main(argv: list[str] | None = None) -> int:
     if folder:
         print(_path_hint(folder), file=sys.stderr)
     a = p.parse_args(argv)
+
+    if _ON_WINDOWS:
+        _remove_old_exes()
 
     if a.command == "setup":
         return setup_wizard.run()

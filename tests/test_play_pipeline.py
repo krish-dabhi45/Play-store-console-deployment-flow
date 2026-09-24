@@ -281,6 +281,42 @@ def test_typed_update_on_windows_runs_pip_itself_and_waits_for_it(windows_instal
     assert cli.update(force=False) == 1                                 # pip's failure is the exit code
 
 
+def test_update_moves_its_own_exe_aside_before_pip_and_pip_writes_a_new_one(windows_install, monkeypatch):
+    """windows-latest run 35997448389: pip moved the running .exe into its temp folder
+    and could not delete it there ("Failed to remove contents in a temporary
+    directory"; a --user install kept a ~cripts folder). The .exe is renamed next to
+    itself first, so pip has nothing of it to move."""
+    exe, _ = windows_install
+    seen = []
+
+    def pip(cmd):
+        seen.append(exe.exists())
+        exe.write_bytes(b"MZ-new")                      # pip installs the new launcher
+        return 0
+    monkeypatch.setattr(cli.subprocess, "call", pip)
+    assert cli.update(force=False) == 0
+    assert seen == [False]                              # gone before pip started
+    assert exe.read_bytes() == b"MZ-new"
+    assert [p.name for p in exe.parent.glob("*.old")] == [f"play-pipeline.exe.{os.getpid()}.old"]
+
+
+def test_a_failed_pip_run_that_wrote_no_exe_puts_the_old_one_back(windows_install, monkeypatch):
+    exe, _ = windows_install
+    monkeypatch.setattr(cli.subprocess, "call", lambda cmd: 1)
+    assert cli.update(force=False) == 1
+    assert exe.read_bytes() == b"MZ" and not list(exe.parent.glob("*.old"))
+
+
+def test_old_exes_are_removed_on_the_next_start(windows_install, monkeypatch):
+    exe, _ = windows_install
+    left = exe.parent / "play-pipeline.exe.4242.old"
+    left.write_bytes(b"MZ-old")
+    other = exe.parent / "unrelated.old"
+    other.write_bytes(b"x")
+    cli._remove_old_exes()
+    assert not left.exists() and other.exists() and exe.exists()
+
+
 def test_update_refuses_while_another_process_holds_the_exe(windows_install, monkeypatch, capsys):
     """A dashboard or run started by 0.0.5 or older keeps the .exe open; pip would
     remove the package and then fail on the .exe. Nothing may change."""

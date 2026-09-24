@@ -122,8 +122,25 @@ def version_of(cmd: Path) -> str:
     return m.group(1)
 
 
-def expect_upgraded(out: str, rc: int, cmd: Path, *, handed_off: bool, py=PY, old="0.0.0") -> None:
+def no_leftovers(cmd: Path) -> None:
+    """Windows: nothing an update leaves behind survives the next start: the renamed
+    .exe (play-pipeline.exe.<pid>.old) is deleted then, and pip never had to move the
+    running .exe into a temp folder it could not clean (~cripts for --user)."""
+    if not WIN:
+        return
+    version_of(cmd)                                    # a start: deletes .old files no process runs
+    left = sorted(p.name for p in cmd.parent.glob(cmd.name + ".*.old"))
+    assert left == [], f"left next to {cmd.name}: {left}"
+    tilde = sorted(p.name for p in cmd.parent.parent.glob("~*"))
+    assert tilde == [], f"pip left {tilde} in {cmd.parent.parent}"
+
+
+def expect_upgraded(out: str, rc: int, cmd: Path, *, handed_off: bool, py=PY, old="0.0.0",
+                    leftovers_checked=True) -> None:
     assert "WinError 32" not in out, "pip hit the locked play-pipeline.exe"
+    if not handed_off:
+        assert "Failed to remove contents in a temporary directory" not in out, \
+            "pip moved the running .exe and could not clean it up"
     if handed_off:
         assert re.search(r"continues in .+ \(pid \d+\)", out), "no hand-off to python.exe"
     else:
@@ -133,6 +150,8 @@ def expect_upgraded(out: str, rc: int, cmd: Path, *, handed_off: bool, py=PY, ol
     have = installed(py)
     assert [v for v, _ in have] == [MAIN], f"installed afterwards: {have} (want exactly one {MAIN})"
     assert version_of(cmd) == MAIN, f"{cmd} does not report {MAIN}"
+    if leftovers_checked:
+        no_leftovers(cmd)
 
 
 class Skip(Exception):
@@ -219,13 +238,16 @@ def dashboard_running():
         else:
             raise AssertionError("dashboard did not come up")
         rc, out = sh([script(), "update"], cwd=ws)
-        expect_upgraded(out, rc, script(), handed_off=False)
+        # the dashboard's launcher still runs the renamed .exe: it can go only once it stops
+        expect_upgraded(out, rc, script(), handed_off=False, leftovers_checked=False)
         assert "Restart any running dashboard" in out
         running = json.loads(urllib.request.urlopen(api, timeout=5).read())["version"]
         assert running == "0.0.0", f"the running dashboard reports {running}, want its own 0.0.0"
     finally:
         dash.terminate()
         dash.wait(30)
+    time.sleep(2)
+    no_leftovers(script())
 
 
 @scenario("another process holds play-pipeline.exe open (as 0.0.5-and-older dashboards did): nothing changes")
