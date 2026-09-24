@@ -657,6 +657,20 @@ That process waits until `play-pipeline.exe` is released (up to 30 s), then runs
 pip. Its output appears after your prompt returns. The update is done at the line
 `was play-pipeline …, now …`.
 
+On Windows the exit code of `play-pipeline update` says only that the hand-off
+started: it is 0 even when the update then fails, because the command must end
+before pip can replace its `.exe`. Read the output: success is the `was …, now …`
+line, failure is `update failed (pip exit N)`. A script that needs the real exit
+code runs `py -m play_pipeline update` (every dashboard closed), which runs pip
+itself and returns pip's result.
+
+A `--user` install is updated with `--user`, so it stays in your user site and the
+command you type stays where it was.
+
+Every way of running `update` (typed, `py -m`, from a folder holding a checkout,
+with a dashboard running, without GitHub access, editable, source checkout, venv,
+`--user`) runs on real Windows and macOS machines in `.github/workflows/update.yml`.
+
 `update` runs `<that Python> -m pip install --upgrade
 git+https://github.com/krish-dabhi45/Play-store-console-deployment-flow.git` —
 no `@ref`, so pip takes GitHub's default branch, `main` — then prints the old and
