@@ -77,6 +77,24 @@ def _script_dir() -> str | None:
     return None
 
 
+def _in_user_site() -> bool:
+    """Is the running install in this user's site-packages (`pip install --user`, or
+    pip's own fallback when the interpreter's site-packages is not writable)? Then
+    the upgrade must go there too: without --user pip removed the user copy, put
+    the new one in the interpreter's site-packages and deleted the command the user
+    types (~/Library/Python/3.14/bin/play-pipeline on macos-latest, run 35986963780)."""
+    import site
+    from importlib.metadata import PackageNotFoundError, distribution
+    if not site.ENABLE_USER_SITE:              # venvs and -s: there is no user site
+        return False
+    try:
+        where = str(distribution(_DIST).locate_file(""))
+    except PackageNotFoundError:
+        return False
+    same = lambda a, b: os.path.normcase(os.path.abspath(a)) == os.path.normcase(os.path.abspath(b))
+    return same(where, site.getusersitepackages())
+
+
 def _launcher_exe() -> str | None:
     """Windows: the play-pipeline.exe pip wrote, from the install's RECORD."""
     from importlib.metadata import distributions
@@ -208,7 +226,8 @@ def update(force: bool, handed_off: bool = False) -> int:
         if refusal:
             print(refusal, file=sys.stderr)
             return 2
-    cmd = [sys.executable, "-m", "pip", "install", "--upgrade", _REPO]
+    cmd = [sys.executable, "-m", "pip", "install", "--upgrade",
+           *(["--user"] if _in_user_site() else []), _REPO]
     print("$ " + " ".join(cmd), flush=True)
     rc = subprocess.call(cmd)
     if rc:

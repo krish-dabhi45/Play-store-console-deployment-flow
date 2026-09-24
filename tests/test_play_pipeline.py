@@ -42,6 +42,7 @@ def test_update_refuses_to_replace_a_checkout(monkeypatch, kind):
 def test_update_installs_github_main_with_this_interpreter(monkeypatch):
     calls = []
     monkeypatch.setattr(cli, "_install_kind", lambda: ("installed", ""))
+    monkeypatch.setattr(cli, "_in_user_site", lambda: False)
     monkeypatch.setattr(cli.subprocess, "call", lambda cmd: calls.append(cmd) or 0)
     monkeypatch.setattr(cli.subprocess, "run", lambda *a, **k: type("R", (), {"stdout": "play-pipeline 9.9.9"})())
     assert cli.update(force=False) == 0
@@ -250,6 +251,7 @@ def windows_install(tmp_path, monkeypatch):
     monkeypatch.setattr(cli, "_install_kind", lambda: ("installed", ""))
     monkeypatch.setattr(cli, "_launcher_exe", lambda: str(exe))
     monkeypatch.setattr(cli, "_delete_access_error", lambda path: 0)   # free unless _locked()
+    monkeypatch.setattr(cli, "_in_user_site", lambda: False)
     pip_calls = []
     monkeypatch.setattr(cli.subprocess, "call", lambda cmd: pip_calls.append(cmd) or 0)
     monkeypatch.setattr(cli.subprocess, "run", lambda *a, **k: type("R", (), {"stdout": "play-pipeline 9.9.9", "returncode": 0})())
@@ -409,3 +411,32 @@ def test_a_second_dashboard_on_the_same_port_is_refused(capsys):
     finally:
         first.server_close()
     assert "already in use" in capsys.readouterr().err
+
+
+def test_a_user_install_is_upgraded_in_the_user_site(monkeypatch):
+    """macos-latest, run 35986963780: without --user, pip moved a --user install into
+    the interpreter's site-packages and deleted ~/Library/Python/3.14/bin/play-pipeline."""
+    calls = []
+    monkeypatch.setattr(cli, "_ON_WINDOWS", False)
+    monkeypatch.setattr(cli, "_install_kind", lambda: ("installed", ""))
+    monkeypatch.setattr(cli, "_in_user_site", lambda: True)
+    monkeypatch.setattr(cli.subprocess, "call", lambda cmd: calls.append(cmd) or 0)
+    monkeypatch.setattr(cli.subprocess, "run", lambda *a, **k: type("R", (), {"stdout": "play-pipeline 9.9.9"})())
+    assert cli.update(force=False) == 0
+    assert calls == [[cli.sys.executable, "-m", "pip", "install", "--upgrade", "--user", cli._REPO]]
+
+
+def test_in_user_site_reads_where_the_running_install_lives(monkeypatch, tmp_path):
+    import site
+    from importlib import metadata
+    user = tmp_path / "user-site"
+    dist = type("D", (), {"locate_file": lambda self, p: user})()
+    monkeypatch.setattr(metadata, "distribution", lambda name: dist)
+    monkeypatch.setattr(site, "ENABLE_USER_SITE", True)
+    monkeypatch.setattr(site, "getusersitepackages", lambda: str(user))
+    assert cli._in_user_site() is True
+    monkeypatch.setattr(site, "getusersitepackages", lambda: str(tmp_path / "other"))
+    assert cli._in_user_site() is False
+    monkeypatch.setattr(site, "ENABLE_USER_SITE", False)              # a venv
+    monkeypatch.setattr(site, "getusersitepackages", lambda: str(user))
+    assert cli._in_user_site() is False

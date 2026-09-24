@@ -25,6 +25,7 @@ import traceback
 import urllib.request
 from pathlib import Path
 
+sys.stdout.reconfigure(encoding="utf-8", errors="replace")   # the Windows runner's console is cp1252
 WIN = os.name == "nt"
 PY = sys.executable
 CHECKOUT = Path(sys.argv[1]).resolve()
@@ -116,7 +117,7 @@ def untouched(ws: Path, files: dict[str, bytes]) -> None:
 
 def version_of(cmd: Path) -> str:
     rc, out = sh([cmd, "--version"])
-    m = re.search(r"play-pipeline (\S+)", out)
+    m = re.search(r"^play-pipeline (\S+)$", out, re.M)       # not the "not on PATH" hint before it
     assert rc == 0 and m, f"{cmd} --version failed (exit {rc})"
     return m.group(1)
 
