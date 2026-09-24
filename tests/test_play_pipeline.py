@@ -309,11 +309,13 @@ def test_a_failed_pip_run_that_wrote_no_exe_puts_the_old_one_back(windows_instal
 
 def test_old_exes_are_removed_on_the_next_start(windows_install, monkeypatch):
     exe, _ = windows_install
+    monkeypatch.setattr(cli, "_script_dir", lambda: None)
     left = exe.parent / "play-pipeline.exe.4242.old"
     left.write_bytes(b"MZ-old")
     other = exe.parent / "unrelated.old"
     other.write_bytes(b"x")
-    cli._remove_old_exes()
+    with pytest.raises(SystemExit):
+        cli.main(["--version"])                        # even a start that only prints the version
     assert not left.exists() and other.exists() and exe.exists()
 
 

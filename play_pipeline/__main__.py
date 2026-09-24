@@ -274,15 +274,17 @@ def main(argv: list[str] | None = None) -> int:
     up = sub.add_parser("update", help="install the newest release from GitHub main")
     up.add_argument("--force", action="store_true", help="update even an editable (dev checkout) install")
 
+    # Before parse_args, which ends the process for --version: every start clears
+    # what an earlier update left.
+    if _ON_WINDOWS:
+        _remove_old_exes()
+
     # stderr, before parse_args: `--version` exits inside it, and `update` reads the
     # version from stdout.
     folder = _script_dir()
     if folder:
         print(_path_hint(folder), file=sys.stderr)
     a = p.parse_args(argv)
-
-    if _ON_WINDOWS:
-        _remove_old_exes()
 
     if a.command == "setup":
         return setup_wizard.run()
