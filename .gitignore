@@ -15,3 +15,4 @@ prd.md
 build/
 dist/
 *.egg-info/
+Play-store-console-deployment-flow/play_pipeline/__init__.py
