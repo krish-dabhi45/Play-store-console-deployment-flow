@@ -8,29 +8,254 @@ Two parts:
 2. **`deploy/`** — everything after the app exists (listing, release, rollout) via
    the service-account `androidpublisher` API.
 
-## Install and run — one command
+## Setup
 
-Run it in the folder that should hold `.env`, `secrets/` and `output/` (the
-workspace). It installs the package and opens the dashboard, which asks for the four
-required settings on its setup screen (developer id, NVIDIA key and model, and the
-service-account key file, uploaded):
+Do these once per machine, in order. After that, the whole flow is one command
+([Run](#run--one-command)).
+
+Commands are given for **macOS (Terminal)** and **Windows (PowerShell)**. On
+Windows, `py` is the Python launcher that the python.org installer adds.
+
+### 1. Install
+
+Needs Python 3.10+, Google Chrome, and GitHub access to this private repo.
+
+macOS:
 
 ```bash
-python3 -m pip install "git+https://github.com/krish-dabhi45/Play-store-console-deployment-flow.git" && python3 -m play_pipeline
+python3 --version
+git ls-remote https://github.com/krish-dabhi45/Play-store-console-deployment-flow.git HEAD
+python3 -m pip install "git+https://github.com/krish-dabhi45/Play-store-console-deployment-flow.git"
+play-pipeline --version
 ```
 
-Python 3.10+; the repo is private, so the machine must be able to `git clone` it.
-Afterwards: `play-pipeline` (dashboard), `play-pipeline update` (newest release),
-`play-pipeline --version`. Every setting is changed in the dashboard (sidebar →
-Settings); `play-pipeline setup` asks the same four in the terminal if you prefer. Details: [GUIDE.md §1–2](GUIDE.md);
-shipping a new version: [RELEASE.md](RELEASE.md).
+Windows:
 
-## Create a new app — quick start
+```powershell
+py --version
+git ls-remote https://github.com/krish-dabhi45/Play-store-console-deployment-flow.git HEAD
+py -m pip install "git+https://github.com/krish-dabhi45/Play-store-console-deployment-flow.git"
+play-pipeline --version
+```
+
+- `--version` must show 3.10 or higher.
+- `git ls-remote` must print a commit hash. If it does not, this machine has no
+  access to the repo, and the install fails.
+- `play-pipeline --version` prints `play-pipeline 0.0.1`.
+- If `play-pipeline` is not found (PowerShell: `The term 'play-pipeline' is not
+  recognized`), check which of two causes it is:
+
+  | `py -m pip show play-pipeline` (macOS: `python3 -m pip show play-pipeline`) prints | Cause | Fix |
+  |---|---|---|
+  | `WARNING: Package(s) not found: play-pipeline` | not installed. The install step failed, usually because this machine has no access to the private repo | fix the `git ls-remote` check, then run the install line again |
+  | `Name: play-pipeline` | installed, but pip put the command in a folder that is not on `PATH`. This is the usual case on Windows: python.org's installer leaves Python off `PATH` by default, which is why this README uses `py` | run `py -m play_pipeline --version` (macOS: `python3 -m play_pipeline --version`). It prints the exact folder and the one command that adds it to `PATH`. Run that command, then open a new terminal |
+
+  `py -m play_pipeline` (macOS: `python3 -m play_pipeline`) runs the same command
+  and always works, with or without the `PATH` fix.
+
+**Workspace:** `.env`, `secrets/`, `output/` and `deploy_runs.db` are read from and
+written to the folder the command runs in. Run every command in this README from
+the same folder.
+
+### 2. Start the dashboard
 
 ```bash
-play-pipeline              # first run: the setup screen asks for PLAY_DEVELOPER_ID and the rest
-# Chrome: turn on chrome://inspect/#remote-debugging and sign in to play.google.com/console
-python -m playconsole "My App" --package com.mycompany.myapp
+play-pipeline
+```
+
+It serves `http://127.0.0.1:8770` and opens it in the browser. Until the four
+credentials in step 3 are saved, the terminal prints
+`Setup needed in <folder>/.env: PLAY_DEVELOPER_ID, PLAY_SERVICE_ACCOUNT_JSON, NVIDIA_API_KEY, NVIDIA_MODEL`,
+and the dashboard opens on **Set up Play Pipeline**.
+
+| To | macOS | Windows |
+|---|---|---|
+| use another port | `play-pipeline --port 9000` | `play-pipeline --port 9000` |
+| not open a browser | `play-pipeline --no-browser` | `play-pipeline --no-browser` |
+| stop it (in its terminal) | `Ctrl+C` | `Ctrl+C` |
+| stop it from another terminal | `kill $(lsof -ti tcp:8770)` | `Stop-Process -Id (Get-NetTCPConnection -LocalPort 8770 -State Listen).OwningProcess` |
+
+### 3. Set up the credentials
+
+Enter these on the dashboard's setup screen:
+
+| Setting | Value |
+|---|---|
+| `PLAY_DEVELOPER_ID` | the number in your Play Console URL: `play.google.com/console/u/0/developers/<THIS NUMBER>/app-list` |
+| `PLAY_SERVICE_ACCOUNT_JSON` | **Upload key file**: the JSON key of a Google Cloud service account (Google Cloud Console → IAM → Service Accounts → Keys) |
+| `NVIDIA_API_KEY` | your NVIDIA API key (`nvapi-…`) |
+| `NVIDIA_MODEL` | a current model id. A retired one returns `410 Gone`. List the live ones: `curl -s https://integrate.api.nvidia.com/v1/models` (macOS and Windows) |
+
+The service account also needs access in Play:
+
+- In its Google Cloud project, the **Google Play Android Developer API** must be enabled.
+- In **Play Console → Users and permissions**, invite the key's `client_email`
+  (`…@<project>.iam.gserviceaccount.com`). Give it permission to edit the store
+  listing and to release to the track your input uses (`release.track`).
+- Grant the permissions at **account** level, not per app. The flow creates new
+  apps, and per-app permissions would not cover them. If the service account
+  cannot see an app, Google answers 404, the run takes that as "app missing", and
+  it tries to create the app again. The package-availability check then stops the
+  run, and nothing is created.
+- A missing permission stops a run with `error: AUTH: … 403` (exit 3).
+
+Each value is checked before it is saved. An invalid one is refused with the
+reason, and nothing is written. An uploaded key is kept only if the pipeline's own
+loader can build Google credentials from it. The values are written to `.env` and
+the key to `secrets/play-service-account.json`, both in the workspace. On macOS
+both files are made owner-only (`chmod 600`). On Windows their permissions are not
+changed.
+
+**Setup is done** when starting `play-pipeline` no longer prints `Setup needed in …`.
+To change a value later, use the dashboard's sidebar → **Settings**. The next
+Validate or Deploy reads it, with no restart.
+
+**Or in the terminal (macOS and Windows):**
+
+```bash
+play-pipeline setup
+```
+
+It asks, in this order:
+
+1. `PLAY_DEVELOPER_ID`
+2. `PLAY_SERVICE_ACCOUNT_JSON`: the full path of the downloaded key file. It is
+   used where it is and not copied.
+3. `NVIDIA_API_KEY` (typing is hidden)
+4. `NVIDIA_MODEL`
+
+It then offers the remaining settings (`[y/N]`). At any prompt, Enter keeps the
+value in `[brackets]`, `-` clears it, and `Ctrl+C` quits without writing anything.
+
+### 4. Connect a signed-in Chrome
+
+Every run that creates an app or sets App content sends those requests from
+inside your signed-in Chrome. Use one of these:
+
+- **Your everyday Chrome (Chrome 144+):** open `chrome://inspect/#remote-debugging`
+  and turn remote debugging on.
+- **A separate Chrome profile:**
+
+  | macOS | Windows |
+  |---|---|
+  | `python3 -m playconsole.launch_chrome` | `py -m playconsole.launch_chrome` |
+
+  This opens Chrome on debug port 9222 with the profile `secrets/chrome_profile` in
+  the workspace, and the tool finds it on its own. The login is saved in that
+  profile. After Chrome quits, run the same command again.
+
+In that Chrome, sign in at `https://play.google.com/console`. The Play account must
+be Chrome's **first** signed-in Google account, because the tool always uses
+`/u/0/`. On the first connection Chrome asks **"Allow remote debugging?"**. Click
+**Allow** within 60 s (`PLAY_APPROVE_TIMEOUT`). It then does not ask again until
+Chrome restarts, or until you run `python3 -m playconsole.cdp_relay --stop`
+(Windows: `py -m playconsole.cdp_relay --stop`). Every Chrome error and its fix:
+[GUIDE.md §3](GUIDE.md) and its Troubleshooting table.
+
+### 5. Update the package
+
+```bash
+play-pipeline --version
+play-pipeline update
+```
+
+`update` runs `pip install --upgrade` from GitHub `main` with the Python that
+`play-pipeline` runs on. It replaces only the package: `.env`, `secrets/`,
+`output/` and `deploy_runs.db` are not touched. A dashboard that is already running
+keeps the old code. Stop it (step 2) and start `play-pipeline` again.
+
+| `update` prints | Do |
+|---|---|
+| `was play-pipeline A, now play-pipeline B` | restart the dashboard |
+| `Same version as before: …` | nothing new on `main`, or pip reused a cached build. Force a fresh build with the command below |
+| `update failed (pip exit N). The repo is private: …` | this machine cannot clone the repo. The `git ls-remote` command in step 1 must print a hash |
+| `This is an editable install of the checkout at …` | a dev checkout (`pip install -e .`). Run `git pull` in it |
+
+| To | macOS | Windows |
+|---|---|---|
+| force a fresh build of `main` | `python3 -m pip install --force-reinstall --no-cache-dir "git+https://github.com/krish-dabhi45/Play-store-console-deployment-flow.git@main"` | `py -m pip install --force-reinstall --no-cache-dir "git+https://github.com/krish-dabhi45/Play-store-console-deployment-flow.git@main"` |
+| install one commit | `python3 -m pip install --force-reinstall "git+https://github.com/krish-dabhi45/Play-store-console-deployment-flow.git@<commit>"` | `py -m pip install --force-reinstall "git+https://github.com/krish-dabhi45/Play-store-console-deployment-flow.git@<commit>"` |
+| uninstall | `python3 -m pip uninstall play-pipeline` | `py -m pip uninstall play-pipeline` |
+
+Uninstalling leaves the workspace in place, including `.env` (NVIDIA key) and
+`secrets/` (service-account key). More detail: [GUIDE.md §7](GUIDE.md).
+
+## Run — one command
+
+In the dashboard (`play-pipeline`): fill in the form. Alternatively, use **Import**
+to load a `play_input.json`, or **Load example** to load a sample. Then press
+**Validate**, then **Validate & Deploy**. The dashboard runs the same command as
+the terminal:
+
+macOS:
+
+```bash
+python3 -m deploy run --input play_input.json --plan-only   # manufacture + app + plan: shows the diff, publishes nothing
+python3 -m deploy run --input play_input.json               # all 4 stages; asks "Publish now? [y/N]" before committing
+```
+
+Windows:
+
+```powershell
+py -m deploy run --input play_input.json --plan-only
+py -m deploy run --input play_input.json
+```
+
+| Stage | Does | Uses |
+|---|---|---|
+| 1. manufacture | the LLM writes title, short and full description, and release notes per locale. Output goes to `output/<package>-<version code>.json` | NVIDIA |
+| 2. app | if the package does not exist yet, **creates the app** and fills App content. If it exists, updates App content to match the input | service account + Chrome |
+| 3. plan | prints the edits it would make, compared with what is live | service account |
+| 4. deploy | Google's dry-run validation, then the review gate, then commit | service account |
+
+`--plan-only` still runs stage 2. On a package that does not exist yet, that stage
+**creates the app**. Creating an app cannot be undone and counts against Google's
+per-account create limit ([Rate limit](#rate-limit)).
+
+To start an input file, copy the example that comes with the package. Then edit
+`app.package_name`, `app.name`, `concept.pitch`, `contact.email` and
+`urls.privacy_policy_url`.
+
+macOS:
+
+```bash
+cp "$(python3 -c 'import play_pipeline, pathlib; print(pathlib.Path(play_pipeline.__file__).parent / "examples" / "focus-timer.no-aab.play.json")')" play_input.json
+```
+
+Windows:
+
+```powershell
+Copy-Item (py -c "import play_pipeline, pathlib; print(pathlib.Path(play_pipeline.__file__).parent / 'examples' / 'focus-timer.no-aab.play.json')") play_input.json
+```
+
+Every field of the input is described in [GUIDE.md §5.3](GUIDE.md). The other
+`examples/*.play.json` files, and the `examples/…` paths in the commands further
+down, exist only in a clone of this repo.
+
+### Command reference
+
+| Does | macOS | Windows |
+|---|---|---|
+| dashboard at `http://127.0.0.1:8770` | `play-pipeline` | `play-pipeline` |
+| the four credentials, asked in the terminal | `play-pipeline setup` | `play-pipeline setup` |
+| install the newest `main` ([step 5](#5-update-the-package)) | `play-pipeline update` | `play-pipeline update` |
+| installed version | `play-pipeline --version` | `play-pipeline --version` |
+| the whole flow | `python3 -m deploy run --input FILE` | `py -m deploy run --input FILE` |
+| single stages: `manufacture`, `content`, `plan`, `preflight`, `deploy`, `status`, `harden` | `python3 -m deploy --help` | `py -m deploy --help` |
+| create the app only ([below](#create-only-the-app)) | `python3 -m playconsole "My App" --package com.x.y` | `py -m playconsole "My App" --package com.x.y` |
+
+The commands after this point are written for macOS. On Windows, type `py` where
+they say `python3`.
+
+Shipping a new version of this tool: [RELEASE.md](RELEASE.md).
+
+## Create only the app
+
+Needs setup steps 1, 3 (only `PLAY_DEVELOPER_ID`) and 4. It does not need the
+service account or NVIDIA.
+
+```bash
+python3 -m playconsole "My App" --package com.mycompany.myapp
 ```
 
 On success it prints the dashboard link on stderr and the numeric **app id** on
@@ -91,28 +316,6 @@ at `PLAY_CREATE_TIMEOUT + PLAY_READY_TIMEOUT` seconds; requests still open at th
 deadline are aborted, and if an app id was already returned it is still reported
 (exit `3`).
 
-## App content (the 10 checklist tasks the API cannot set)
-
-```bash
-python -m playconsole "My App" --package com.mycompany.myapp \
-  --privacy-policy https://mycompany.com/privacy --ads no --category LIFESTYLE \
-  --contact-email me@mycompany.com --website https://mycompany.com/support \
-  --age-bands 18_PLUS --no-data-collection --no-sign-in-required \
-  --no-financial-features --no-health-features --not-government \
-  --content-rating me@mycompany.com --show
-python -m playconsole --app-id <id> --ads yes            # later, to an existing app
-python -m playconsole --delete-app <id> --confirm-package <its package>
-```
-
-Privacy policy, ads, category + contact, target audience, data safety, sign-in
-details, financial features, health, government apps and the IARC content rating
-are written through the console's own endpoints (`playconsole/app_content.py`,
-every request captured from the console's Save buttons and verified live on
-2026-09-17: a fresh app ended with 10 of the 11 setup tasks ticked; only the store
-listing, which needs a bundle, stayed open). The declaration flags carry only the
-"none / no" answers and the content rating only the "all other app types, all No"
-questionnaire — see GUIDE.md §5.1 before using them.
-
 ## Exit codes
 
 | Exit | Meaning |
@@ -152,10 +355,12 @@ automation (`PLAY_SERVICE_ACCOUNT_JSON`); the create step never reads that key.
 ## Not supported
 
 - Game / Paid — the Game value of field 4 was never captured. Record a real
-  Game or Paid create with `python -m playconsole.capture` to add it.
+  Game or Paid create with `python3 -m playconsole.capture` to add it.
 - Declarations other than "none / no", content-rating answers other than "all No",
   target age bands under 13, the full Data-safety questionnaire (GUIDE.md §5.1).
-- Starting Chrome (you start it; see GUIDE.md §3).
+- Starting Chrome during a run. The tool attaches to a Chrome you started
+  ([Setup step 4](#4-connect-a-signed-in-chrome)).
+  `python3 -m playconsole.launch_chrome` only opens one for you to sign in to.
 - A Play account that is not Chrome's first signed-in Google account
   (`/u/0/` and `X-Goog-AuthUser: 0` are fixed).
 
@@ -165,7 +370,7 @@ If Google changes the create flow, the request code is `_CREATE_JS` and
 `build_body()` in [`playconsole/create_app.py`](playconsole/create_app.py).
 To see what the current form sends:
 
-- `python -m playconsole.capture` records the traffic while **you** click "Create
+- `python3 -m playconsole.capture` records the traffic while **you** click "Create
   app" (this creates a real app); output goes to `secrets/captures/` with cookies
   and `Authorization` redacted.
 - To capture without creating an app, intercept `*clients6.google.com*` with
@@ -174,9 +379,15 @@ To see what the current form sends:
 
 ## Tests
 
+The tests are not part of the installed package. Run them from a clone of the
+repo, with pytest installed alongside it:
+
 ```bash
-python -m pytest tests/                       # unit tests (create, app content, deploy, LLM), no network
-python tests/verify_llm_smoke.py              # real `deploy manufacture` against a local NIM server
+git clone https://github.com/krish-dabhi45/Play-store-console-deployment-flow.git
+cd Play-store-console-deployment-flow
+python3 -m pip install -e . pytest
+python3 -m pytest tests/                       # unit tests (create, app content, deploy, LLM), no network
+python3 tests/verify_llm_smoke.py              # real `deploy manufacture` against a local NIM server
 ```
 
 All pass. No test sends a request to Google (tests that reach the Chrome connection
@@ -193,18 +404,18 @@ your own signed-in browser; it does not bypass Google's checks.
 
 Runs **after** the shell exists and its first bundle has bound the package.
 
-One-time auth setup: Google Cloud Console → create a service account → download
-its JSON key to `secrets/` (`chmod 600`). Play Console → Users and permissions →
-invite the SA email with the app permissions your target track needs.
+Auth: the service account from [Setup step 3](#3-set-up-the-credentials).
+The `examples/` paths below exist only in a clone of this repo.
 
 ```bash
-python -m deploy manufacture --input examples/relay-habit-tracker.play.json   # -> output/bz.relay.app-1.json
-python -m deploy content --input examples/relay-habit-tracker.play.json       # content agent alone, one locale
-python -m deploy plan   --spec output/bz.relay.app-1.json          # read-only diff, no store call
-python -m deploy preflight --spec output/bz.relay.app-1.json       # REAL edit + Google's dry run, then deleted
-python -m deploy deploy --spec output/bz.relay.app-1.json [--yes]  # validate (dry run) -> commit
-python -m deploy status --run-id <id>
-python -m deploy harden --run-id <id>             # root-fix proposal + regression test
+python3 -m deploy run --input examples/relay-habit-tracker.play.json [--plan-only] [--yes]  # all stages below, in order
+python3 -m deploy manufacture --input examples/relay-habit-tracker.play.json   # -> output/bz.relay.app-1.json
+python3 -m deploy content --input examples/relay-habit-tracker.play.json       # content agent alone, one locale
+python3 -m deploy plan   --spec output/bz.relay.app-1.json          # read-only diff, no store call
+python3 -m deploy preflight --spec output/bz.relay.app-1.json       # REAL edit + Google's dry run, then deleted
+python3 -m deploy deploy --spec output/bz.relay.app-1.json [--yes]  # validate (dry run) -> commit
+python3 -m deploy status --run-id <id>
+python3 -m deploy harden --run-id <id>             # root-fix proposal + regression test
 ```
 
 ### LLM setup (manufacture only)
@@ -280,8 +491,7 @@ package exits 3 rather than opening a competing edit.
 **Image identity.** Google documents `Image.sha256` only as "a sha256 hash of the
 image" and Play re-encodes some uploads, so the stored hash need not equal the
 file's. The mapping is learned from each upload response and kept per package, so
-an app whose images Play rewrites uploads once rather than on every deploy. Set `NVIDIA_API_KEY` and `NVIDIA_MODEL`
-in `.env` for the LLM calls.
+an app whose images Play rewrites uploads once rather than on every deploy.
 
 Input file ([`examples/relay-habit-tracker.play.json`](examples/relay-habit-tracker.play.json))
 — the single source of what to deploy: `app` (package_name, name — the name the
@@ -298,23 +508,24 @@ declaration, advertising ID declaration. The `app` stage of `run` pushes them th
 console's own endpoints (GUIDE §5.2a); production publishing is blocked without them.
 
 Exit codes: 0 ok/noop · 2 validation/data halt · 3 auth/not-found · 4 declined · 1 unexpected.
-Tests: `python -m pytest tests/deploy` (offline). Live dry run (never commits):
-`PLAY_LIVE_DRYRUN=1 PLAY_LIVE_SPEC=spec.json python -m pytest tests/deploy/test_apply_dryrun.py`.
+Tests: `python3 -m pytest tests/deploy` (offline). Live dry run (never commits):
+`PLAY_LIVE_DRYRUN=1 PLAY_LIVE_SPEC=spec.json python3 -m pytest tests/deploy/test_apply_dryrun.py`.
 
 ## Dashboard (web UI)
 
 The deploy pipeline driven from a browser form instead of a JSON file — same
-`validate_input` and same `python -m deploy run`, no pipeline logic duplicated.
+`validate_input` and same `python3 -m deploy run`, no pipeline logic duplicated.
 
 ```bash
 play-pipeline                       # http://127.0.0.1:8770, opened in the browser (stdlib http.server)
 kill $(lsof -ti tcp:${PLAY_DASHBOARD_PORT:-8770})   # stop it / free the port (Ctrl+C if in the foreground)
+# Windows (PowerShell): Stop-Process -Id (Get-NetTCPConnection -LocalPort 8770 -State Listen).OwningProcess
 ```
 
 Fill the form or Import a `play_input.json`; **Validate** calls `/api/validate`
 (the CLI's front gate) and reports pass or every issue; **Validate & Deploy**
 writes `output/<package>-input.json` and spawns
-`python -m deploy run --input … [--plan-only] [--yes]`, streaming the stage view
+`python3 -m deploy run --input … [--plan-only] [--yes]`, streaming the stage view
 and log. Each section card is white until the validator proves it, green once it
 passes, red where a Validate flagged it. **Settings** edits the workspace's `.env`
 with the same checks every command runs at startup (the API key is never sent to

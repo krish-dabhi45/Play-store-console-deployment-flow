@@ -285,6 +285,21 @@ def setup_missing(path: Path | None = None) -> list[dict]:
     return out
 
 
+def service_account(path: Path | None = None) -> dict:
+    """The key the commands will use: its path and, when the pipeline's loader
+    accepts it, the service account's email — so a person changing credentials can
+    see which account is saved before replacing it."""
+    from deploy.errors import CredentialError
+    from deploy.executor.auth import load_credentials
+    value = effective(path)["PLAY_SERVICE_ACCOUNT_JSON"]
+    if not value or not Path(value).expanduser().is_file():
+        return {"path": value, "client_email": None}
+    try:
+        return {"path": value, "client_email": load_credentials(str(Path(value).expanduser())).service_account_email}
+    except CredentialError:
+        return {"path": value, "client_email": None}
+
+
 SERVICE_ACCOUNT_FILE = Path("secrets") / "play-service-account.json"   # the template's default
 MAX_KEY_BYTES = 64 * 1024                  # a service-account key is ~2.4 KB
 
@@ -344,4 +359,5 @@ def snapshot(path: Path | None = None) -> dict:
     return {"path": str(path.resolve()), "exists": path.is_file(), "sections": sections,
             "errors": [{"key": k, "message": m} for k, m in errors],
             "warnings": [{"key": k, "message": m} for k, m in warnings],
-            "setup_missing": missing, "ready": not errors and not missing}
+            "setup_missing": missing, "ready": not errors and not missing,
+            "service_account": service_account(path)}

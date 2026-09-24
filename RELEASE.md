@@ -13,11 +13,12 @@ Facts this document depends on, verified 2026-09-23:
 |---|---|---|
 | Version source of truth | `__version__` | `play_pipeline/__init__.py:4` |
 | Version read by build | `dynamic = ["version"]` -> `play_pipeline.__version__` | `pyproject.toml` |
-| Install URL used by `update` | `_REPO`, owner `krish-dabhi45` | `play_pipeline/__main__.py:28` |
+| Install URL used by `update` | `_REPO`, owner `krish-dabhi45` | `play_pipeline/__main__.py:27` |
 | Default branch on GitHub | `main` | `git ls-remote --symref origin HEAD` |
 | Work branch | `dev` | `git branch` |
-| Repo visibility | private | anonymous `curl` of the repo page returns 404 |
-| Dashboard default port | `8770` | `--port` default, `play_pipeline/__main__.py:86` |
+| Repo visibility | private | anonymous `curl -sI` of the repo page returns 404 |
+| Dashboard default port | `8770` (or `PLAY_DASHBOARD_PORT`) | `--port` default, `play_pipeline/__main__.py:91` |
+| Version live on `main` | `0.1.1` | `git show origin/main:play_pipeline/__init__.py` |
 
 Every command below runs from the repo root.
 
@@ -25,10 +26,17 @@ Every command below runs from the repo root.
 
 ## The release procedure
 
+Check what is live first. The new version must be higher than this:
+
+```bash
+git fetch origin
+git show origin/main:play_pipeline/__init__.py | grep __version__
+```
+
 Set the new version once and reuse it. Every command below uses `$V`.
 
 ```bash
-V=0.1.1
+V=0.1.2
 ```
 
 ### 1. Test the code you are about to ship
@@ -66,11 +74,13 @@ Which number moves:
 
 | Change | Bump | Example |
 |---|---|---|
-| bug fix only | patch | `0.1.0` -> `0.1.1` |
-| new feature, nothing broken | minor | `0.1.1` -> `0.2.0` |
+| bug fix only | patch | `0.1.1` -> `0.1.2` |
+| new feature, nothing broken | minor | `0.1.2` -> `0.2.0` |
 | breaking: renamed a command or flag, renamed/removed an `.env` key in `play_pipeline/env.example`, changed the `play_input.json` shape | major | `0.2.0` -> `1.0.0` |
 
-Never reuse a number. If `0.1.1` ships broken, the fix is `0.1.2`.
+Never reuse a number and never go down. If `0.1.2` ships broken, the fix is
+`0.1.3`. A version lower than the one on `main` (for example `0.0.1` after
+`0.1.1`) makes `update` look like a downgrade and hides which build a machine runs.
 
 Skipping the bump is the worst failure mode: pip reports "already satisfied",
 does nothing, and the machine keeps running old code while reporting success.
@@ -100,10 +110,10 @@ bump, so the log can never drift from the code. The commit subject is the versio
 and one concrete sentence — name the command, flag, setting or file that changed:
 
 ```
-0.1.1: <one concrete sentence>
+0.1.2: <one concrete sentence>
 ```
 
-Not "fixes", not "improvements", not "various changes".
+Not "fixes", not "improvements", not "various changes", not "your message here".
 
 ```bash
 git add -A
@@ -120,18 +130,14 @@ git fetch origin
 git log --oneline HEAD..origin/main
 ```
 
-It must print nothing. Output means `origin/main` has commits `dev` does not.
-Merge them in first:
+It must print nothing. Output means `origin/main` has commits `dev` does not —
+every release merged through a PR leaves a merge commit there. Merge them in,
+then re-run the check:
 
 ```bash
 git merge origin/main
+git log --oneline HEAD..origin/main
 ```
-
-State on 2026-09-23: this prints `e47fd7a Merge pull request #9 from
-krish-dabhi45/dev` — the merge commit of the last PR. `git diff dev...origin/main`
-is empty, so that merge brings no file changes and applies cleanly. Every release
-that goes through a PR leaves such a merge commit on `main`; merge `origin/main`
-into `dev` after each one and this step stays empty.
 
 Never force-push `main`: machines that already installed a release would never see
 the correction.
@@ -150,8 +156,8 @@ git push origin dev:main
 The first backs up the branch, the second is the release. Replace `dev` with
 whatever branch you are on.
 
-Through a pull request (how PR #9 went out): `git push origin dev`, open a PR
-`dev` -> `main` on GitHub and merge it. The release happens at the merge.
+Through a pull request (how PR #9 and PR #10 went out): `git push origin dev`,
+open a PR `dev` -> `main` on GitHub and merge it. The release happens at the merge.
 
 ### 7. Tag it
 
@@ -171,7 +177,7 @@ The tag is not what `update` installs. It is the rollback point.
 
 ### 8. Verify what actually reached GitHub
 
-Read the remote ref, not the local one — a stale local branch will happily show a
+Read the remote ref, not the local one — a stale local `main` will happily show a
 version that was never pushed:
 
 ```bash
@@ -188,8 +194,8 @@ play-pipeline update
 play-pipeline --version
 ```
 
-`update` prints the old and new version. If it reports the same version, pip
-reused a cached build:
+`update` prints `was play-pipeline <old>, now play-pipeline <new>`. If both are the
+same, either `main` has no newer release or pip reused a cached build:
 
 ```bash
 python3 -m pip install --force-reinstall --no-cache-dir "git+https://github.com/krish-dabhi45/Play-store-console-deployment-flow.git@main"
@@ -208,7 +214,8 @@ play-pipeline
 ## Whole thing, once you know it
 
 ```bash
-V=0.1.1
+git fetch origin && git show origin/main:play_pipeline/__init__.py | grep __version__
+V=0.1.2
 PYTHONPATH=. python3 -m pytest tests/ -q
 sed -i '' "s/^__version__ = .*/__version__ = \"$V\"/" play_pipeline/__init__.py
 rm -rf /tmp/pp-check && python3 -m venv /tmp/pp-check && /tmp/pp-check/bin/pip install -q . && /tmp/pp-check/bin/play-pipeline --version
@@ -219,21 +226,48 @@ git fetch origin && git tag -a "v$V" -m "$V" origin/main && git push origin "v$V
 git show origin/main:play_pipeline/__init__.py | grep __version__
 ```
 
-Add the release-log row before the commit. The fast-forward check must print
-nothing. Then `play-pipeline update` on each machine.
+`V` must be higher than the first line prints. Add the release-log row before the
+commit. The fast-forward check must print nothing. Then `play-pipeline update` on
+each machine.
 
 ---
 
 ## Rollback
 
-Shipped something broken and need a working version on a machine now:
+Shipped something broken and need a working version on a machine now — install
+the last good tag:
 
 ```bash
-python3 -m pip install --force-reinstall "git+https://github.com/krish-dabhi45/Play-store-console-deployment-flow.git@v0.1.0"
+python3 -m pip install --force-reinstall "git+https://github.com/krish-dabhi45/Play-store-console-deployment-flow.git@v0.1.1"
 ```
 
 That is what the tag in step 7 buys you. Then fix forward with a new version
 number.
+
+No tag exists yet (`git ls-remote --tags origin` prints nothing), so the command
+above fails until `0.1.1` is tagged once:
+
+```bash
+git tag -a v0.1.1 -m 0.1.1 b91e769
+git push origin v0.1.1
+```
+
+---
+
+## Branch discipline
+
+`play-pipeline update` installs GitHub's default branch. Work on `dev` or any
+other branch is invisible to every machine until `main` moves.
+
+The local `main` branch is not `origin/main`. It only moves when you move it, so
+it goes stale after every PR merged on GitHub (on 2026-09-23 local `main` was at
+`e47fd7a`, `origin/main` at `b91e769`). That is why steps 5 and 8 read
+`origin/main`. To bring a stale local `main` up to date without switching to it:
+
+```bash
+git fetch origin
+git branch -f main origin/main
+```
 
 ---
 
@@ -250,7 +284,9 @@ git ls-remote https://github.com/krish-dabhi45/Play-store-console-deployment-flo
 **`update` on the dev machine is refused.** It would replace your `pip install -e .`
 with a fixed snapshot of `main`, and your local edits would silently stop taking
 effect. `play-pipeline update` detects the editable install and exits 2 unless you
-pass `--force`. If you forced it by mistake, re-run `pip install -e .`.
+pass `--force`. If you forced it by mistake, re-run `pip install -e .`. From a
+plain checkout that was never pip-installed, `update` also exits 2 and tells you to
+use `git pull`.
 
 **Uncommitted files do not ship.** A fix sitting unstaged is not in the release no
 matter how well it works locally. `git status` before every release.
@@ -263,11 +299,11 @@ is why no command block in this file has one. Fix it permanently:
 echo 'setopt interactive_comments' >> ~/.zshrc
 ```
 
-**Secrets never ship.** `.env`, `secrets/`, `output/` and the run database are
-gitignored and are not in the package — the installed file list holds only the
-modules, `play_pipeline/env.example`, the dashboard's `static/` and `templates/`,
-`deploy/resources/`, and one example input. A new machine needs its own
-`play-pipeline setup` and its own keys.
+**Secrets never ship.** `.env`, `secrets/`, `output/` and the run database
+(`*.db`) are gitignored and are not in the package — the installed file list holds
+only the modules, `play_pipeline/env.example`, the dashboard's `static/` and
+`templates/`, `deploy/resources/`, and one example input. A new machine needs its
+own `play-pipeline setup` and its own keys.
 
 **The workspace is the folder you run it from.** `.env`, `secrets/`, `output/` and
 `deploy_runs.db` are read and written there. Starting `play-pipeline` in another
@@ -279,8 +315,8 @@ folder starts a separate, empty setup.
 
 Newest first. One row per release, added in step 4, in the same commit as the
 version bump. The Ref column is the tag, because that is what you install to roll
-back.
+back; an untagged release shows its commit on `main` instead.
 
 | Version | Date | Ref | Change |
 |---|---|---|---|
-| 0.1.0 | 2026-09-23 | `v0.1.0` | First packaged release: `pip install git+…` provides the `play-pipeline` command, which runs `setup` (writes `.env` from `play_pipeline/env.example`) when the folder has none and opens the dashboard; the dashboard's Settings card edits `.env`; `play-pipeline update` installs GitHub `main`. The local 5-creates-a-day cap is removed; the 7-day lockout after a `createAppV2` 429 stays. |
+| 0.1.1 | 2026-09-23 | `b91e769` (PR #10, untagged) | First packaged release on `main`: `pip install git+…` provides the `play-pipeline` command, which opens the dashboard (setup screen until `.env` is complete), plus `play-pipeline setup` and `play-pipeline update`. Also ships the listing-text and input-validator changes from `fe5770a`. `0.1.0` was bumped on `dev` but never reached `main`. |

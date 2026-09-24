@@ -51,6 +51,42 @@ def _install_kind() -> tuple[str, str]:
     return "installed", ""
 
 
+def _script_dir() -> str | None:
+    """The folder pip wrote the `play-pipeline` command into, when that folder is not
+    on PATH — else None. Read from the install's RECORD, so it is right for a
+    system, --user or venv install alike.
+
+    The Windows install goes through `py`, the launcher python.org adds because its
+    installer leaves Python off PATH by default; Python's Scripts folder, where
+    pip puts play-pipeline.exe, is then off PATH too, and PowerShell reports
+    `play-pipeline` as not recognized.
+
+    Every match on sys.path is searched, not just the first: run from a checkout,
+    its play_pipeline.egg-info comes first and lists no script."""
+    from importlib.metadata import distributions
+    for f in (f for d in distributions(name=_DIST) for f in (d.files or [])):
+        name = f.name.lower()
+        if name in (_DIST, _DIST + ".exe"):
+            folder = os.path.dirname(os.path.abspath(f.locate()))
+            on_path = {os.path.normcase(os.path.abspath(p))
+                       for p in os.environ.get("PATH", "").split(os.pathsep) if p}
+            return None if os.path.normcase(folder) in on_path else folder
+    return None
+
+
+def _path_hint(folder: str) -> str:
+    if os.name == "nt":
+        fix = ("  [Environment]::SetEnvironmentVariable('Path', "
+               f"[Environment]::GetEnvironmentVariable('Path', 'User') + ';{folder}', 'User')")
+        shell, fallback = "PowerShell", "py -m play_pipeline"
+    else:
+        fix = f"  echo 'export PATH=\"{folder}:$PATH\"' >> ~/.zshrc"
+        shell, fallback = "Terminal", "python3 -m play_pipeline"
+    return (f"The play-pipeline command is installed in {folder}, which is not on PATH, "
+            f"so typing `play-pipeline` fails. Add it once ({shell}):\n{fix}\n"
+            f"then open a new terminal. Until then, run `{fallback}` instead.")
+
+
 def update(force: bool) -> int:
     kind, where = _install_kind()
     if kind == "source":
@@ -95,6 +131,12 @@ def main(argv: list[str] | None = None) -> int:
     sub.add_parser("setup", help="set the .env in the terminal instead of the dashboard")
     up = sub.add_parser("update", help="install the newest release from GitHub main")
     up.add_argument("--force", action="store_true", help="update even an editable (dev checkout) install")
+
+    # stderr, before parse_args: `--version` exits inside it, and `update` reads the
+    # version from stdout.
+    folder = _script_dir()
+    if folder:
+        print(_path_hint(folder), file=sys.stderr)
     a = p.parse_args(argv)
 
     if a.command == "setup":

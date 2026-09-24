@@ -413,7 +413,8 @@ function settingsBanner() {
 function renderSettings(snap) {
   SETTINGS = snap;
   $("#set-path").innerHTML = snap.exists
-    ? `Saved in <code>${esc(snap.path)}</code>. Every Validate and Deploy reads it fresh — no restart after saving.`
+    ? `Saved in <code>${esc(snap.path)}</code>. Every Validate and Deploy reads it fresh — no restart after saving. ` +
+      `Developer id, NVIDIA key and model and the service-account key are also under <a data-open-setup>Credentials</a>.`
     : `<code>${esc(snap.path)}</code> does not exist yet — Save creates it from the template with the values below.`;
   const group = (list) => list.reduce((m, x) => ((m[x.key] = m[x.key] || []).push(x.message), m), {});
   const errs = group(snap.errors), warns = group(snap.warnings);
@@ -449,7 +450,10 @@ const settingOf = (key) => SETTINGS.sections.flatMap((s) => s.settings).find((f)
 function closeSetup() { $("#setup-backdrop").classList.add("hidden"); }
 // typed: what the person entered but was not saved (a refused save must not make
 // them type it again); otherwise each field shows the saved value.
+// One screen, two jobs: the first-run setup while a required setting is missing, and
+// afterwards the Credentials editor (sidebar -> Credentials) for changing them.
 function openSetup(reason, typed = {}) {
+  const editing = SETTINGS.ready;
   // "unset" is what a first run looks like: shown as plain guidance. Red is kept for a
   // value that is there and refused (an invalid setting, a key file that will not load).
   const missing = Object.fromEntries((SETTINGS.setup_missing || []).map((m) => [m.key, m]));
@@ -457,17 +461,26 @@ function openSetup(reason, typed = {}) {
     ...(SETTINGS.setup_missing || []).filter((m) => m.kind === "invalid").map((m) => [m.key, m.message]),
     ...(SETTINGS.errors || []).map((e) => [e.key, e.message])]);
   const status = (key) => missing[key] || invalid[key]
-    ? `<span class="tag req">needed</span>` : `<span class="tag ok">✓ done</span>`;
-  $("#setup-intro").innerHTML = (reason ? `<strong>${esc(reason)}</strong> ` : "") +
-    `A run needs these four settings. They are saved to <code>${esc(SETTINGS.path)}</code> on this ` +
-    `machine and read by every Validate and Deploy; change them any time under Settings.`;
+    ? `<span class="tag req">needed</span>` : `<span class="tag ok">✓ ${editing ? "saved" : "done"}</span>`;
+  $("#setup-title").textContent = editing ? "Credentials" : "Set up Play Pipeline";
+  $("#setup-later").textContent = editing ? "Close" : "Later";
+  $("#setup-save").textContent = editing ? "Save changes" : "Save and continue";
+  $("#setup-intro").innerHTML = (reason ? `<strong>${esc(reason)}</strong> ` : "") + (editing
+    ? `The credentials every Validate and Deploy uses, saved in <code>${esc(SETTINGS.path)}</code>. ` +
+      `Change a value and press Save changes. A blank API-key field keeps the saved key; a new key ` +
+      `file replaces the saved one only after the pipeline's loader accepts it.`
+    : `A run needs these four settings. They are saved to <code>${esc(SETTINGS.path)}</code> on this ` +
+      `machine and read by every Validate and Deploy; change them later under Credentials.`);
+  const sa = SETTINGS.service_account || {};
   $("#setup-fields").innerHTML = SETUP_KEYS.map((key) => {
     const f = settingOf(key), msg = invalid[key] || "";
     const need = !invalid[key] && missing[key] ? `<span class="set-doc">${esc(missing[key].message)}</span>` : "";
     if (key === SA_KEY) return `
       <div class="setup-field" data-setup-field="${key}">
         <span class="set-key"><code>${key}</code>${status(key)}</span>
-        <button type="button" class="add" data-sa-upload>Upload key file (.json)…</button>
+        ${sa.client_email ? `<span class="set-doc">Saved: <code>${esc(sa.path)}</code>, service account ` +
+                            `<code>${esc(sa.client_email)}</code></span>` : ""}
+        <button type="button" class="add" data-sa-upload>${sa.client_email ? "Replace key file (.json)…" : "Upload key file (.json)…"}</button>
         <span class="set-doc">${esc(f.doc)}</span>${need}
         <span class="field-msg">${esc(msg)}</span><span class="field-ok"></span>
       </div>`;
@@ -494,7 +507,7 @@ async function saveSetup(e) {
   const btn = $("#setup-save");
   btn.disabled = true;
   try {
-    const values = {}, typed = {};
+    const values = {}, typed = {}, wasReady = SETTINGS.ready;
     $$("#setup-fields [data-setup]").forEach((i) => {
       const v = i.value.trim();
       typed[i.dataset.setup] = v;
@@ -509,8 +522,14 @@ async function saveSetup(e) {
     }
     if (!SETTINGS.ready) return openSetup("Saved. Still needed:");
     closeSetup();
+    if (wasReady) {
+      return modal("ok", res.changed.length ? "Credentials saved" : "Nothing changed", res.changed.length
+        ? dl([["File", `<code>${esc(SETTINGS.path)}</code>`], ["Changed", codes(res.changed)]]) +
+          `<p class="note">The next Validate or Deploy uses the new values; no restart.</p>`
+        : `<p>The values are the same as the saved ones.</p>`);
+    }
     modal("ok", "Setup complete", `<p>Saved to <code>${esc(SETTINGS.path)}</code>. Validate and Deploy use these ` +
-      `values from now on; change them under Settings.</p>`);
+      `values from now on; change them under Credentials.</p>`);
   } finally {
     btn.disabled = false;
   }
@@ -677,7 +696,7 @@ window.addEventListener("DOMContentLoaded", async () => {
   $("#btn-settings-reload").onclick = async () => renderSettings(await api("/api/settings"));
   document.addEventListener("click", (e) => {
     if (e.target.closest("[data-open-settings]")) openSettings();
-    if (e.target.closest("[data-open-setup]")) openSetup();
+    if (e.target.closest("[data-open-setup]")) { $("#sidebar").classList.remove("open"); openSetup(); }
     if (e.target.closest("[data-sa-upload]")) {
       SA_CONTEXT = e.target.closest("#setup-backdrop") ? "setup" : "settings";
       $("#sa-file").value = "";

@@ -49,6 +49,38 @@ def test_update_installs_github_main_with_this_interpreter(monkeypatch):
     assert "@" not in cli._REPO.split("github.com/")[1]       # no @ref: GitHub's default branch
 
 
+class _Rec:
+    """A RECORD entry: the path pip wrote, as importlib.metadata returns it."""
+    def __init__(self, path):
+        self.name, self._path = Path(path).name, path
+
+    def locate(self):
+        return self._path
+
+
+@pytest.mark.parametrize("exe", ["play-pipeline", "play-pipeline.exe"])
+def test_script_dir_names_the_folder_only_when_off_path(monkeypatch, tmp_path, exe):
+    scripts = tmp_path / "Scripts"
+    record = [_Rec(str(tmp_path / "play_pipeline" / "__main__.py")), _Rec(str(scripts / exe))]
+    checkout = [_Rec(str(tmp_path / "play_pipeline" / "settings.py"))]   # egg-info: no script
+    monkeypatch.setattr("importlib.metadata.distributions", lambda name: [
+        type("D", (), {"files": checkout})(), type("D", (), {"files": record})()])
+    monkeypatch.setenv("PATH", str(tmp_path / "elsewhere"))
+    assert cli._script_dir() == str(scripts)
+    assert str(scripts) in cli._path_hint(str(scripts))
+    monkeypatch.setenv("PATH", str(scripts))
+    assert cli._script_dir() is None
+
+
+def test_path_hint_goes_to_stderr_and_keeps_version_on_stdout(monkeypatch, capsys):
+    monkeypatch.setattr(cli, "_script_dir", lambda: "/py/Scripts")
+    with pytest.raises(SystemExit):
+        cli.main(["--version"])
+    out, err = capsys.readouterr()
+    assert out.strip() == f"play-pipeline {play_pipeline.__version__}"
+    assert "/py/Scripts" in err and "not on PATH" in err
+
+
 class _Dist:
     def __init__(self, files):
         self.files = files

@@ -29,7 +29,7 @@ import sys
 
 import websockets
 
-from .cdp import RELAY_STATE, CdpError, chrome_ws_url
+from .cdp import RELAY_STATE, CdpError, chrome_ws_url, json_version
 from .config import Config
 
 _ATTACH_METHODS = {"Target.attachToTarget", "Target.attachToBrowserTarget"}
@@ -118,6 +118,26 @@ class Relay:
                         pass
 
 
+def install_stop_signals(loop, stop) -> bool:
+    """Let SIGTERM (sent by --stop) and SIGINT end the relay cleanly: state file
+    removed, Chrome socket closed.
+
+    asyncio implements add_signal_handler on POSIX only; on Windows it raises
+    NotImplementedError. Called unguarded, that killed the relay right after Chrome's
+    "Allow" — the approved connection died with it, so every run asked again. On
+    Windows --stop ends the process itself and removes the state file (_stop).
+    Returns whether the handlers were installed."""
+    def request_stop() -> None:
+        if not stop.done():
+            stop.set_result(None)
+    for s in (signal.SIGTERM, signal.SIGINT):
+        try:
+            loop.add_signal_handler(s, request_stop)
+        except NotImplementedError:
+            return False
+    return True
+
+
 async def serve(cfg: Config) -> None:
     url = chrome_ws_url(cfg)
     print(f"connecting to Chrome at {url.split('/devtools')[0]} (waiting up to "
@@ -134,17 +154,18 @@ async def serve(cfg: Config) -> None:
     async with websockets.serve(relay.handle, "127.0.0.1", cfg.relay_port,
                                 process_request=relay.process_request,
                                 max_size=2**28, ping_interval=None):
-        RELAY_STATE.parent.mkdir(parents=True, exist_ok=True)
-        RELAY_STATE.write_text(json.dumps(
-            {"pid": os.getpid(), "port": cfg.relay_port, "token": relay.token}))
-        os.chmod(RELAY_STATE, 0o600)
-        print(f"relay up on 127.0.0.1:{cfg.relay_port} for {product}", flush=True)
         loop = asyncio.get_running_loop()
         stop = loop.create_future()
-        for s in (signal.SIGTERM, signal.SIGINT):
-            loop.add_signal_handler(s, lambda: stop.done() or stop.set_result(None))
         pump = asyncio.create_task(relay.pump_upstream())
+        # Everything after the state file is written sits inside try/finally: a
+        # failure must never leave a state file behind for a relay that is gone.
         try:
+            RELAY_STATE.parent.mkdir(parents=True, exist_ok=True)
+            RELAY_STATE.write_text(json.dumps(
+                {"pid": os.getpid(), "port": cfg.relay_port, "token": relay.token}))
+            os.chmod(RELAY_STATE, 0o600)
+            install_stop_signals(loop, stop)
+            print(f"relay up on 127.0.0.1:{cfg.relay_port} for {product}", flush=True)
             await asyncio.wait({pump, stop}, return_when=asyncio.FIRST_COMPLETED)
         except websockets.ConnectionClosed:
             pass
@@ -161,12 +182,23 @@ def _stop() -> None:
     except (OSError, ValueError):
         print("no relay running")
         return
-    try:
-        os.kill(st["pid"], signal.SIGTERM)
-        print(f"stopped relay (pid {st['pid']})")
-    except ProcessLookupError:
+    # Kill only a relay that answers on its port with the token it wrote: a state
+    # file left by a relay that died may name a pid another process now has.
+    info = json_version("127.0.0.1", st.get("port", 0)) or {}
+    if not str(info.get("webSocketDebuggerUrl", "")).endswith(f"/devtools/browser/{st.get('token')}"):
         RELAY_STATE.unlink(missing_ok=True)
         print("relay was not running; cleared stale state")
+        return
+    try:
+        os.kill(st["pid"], signal.SIGTERM)
+    except OSError:                      # ProcessLookupError on POSIX, WinError 87 on Windows
+        RELAY_STATE.unlink(missing_ok=True)
+        print("relay was not running; cleared stale state")
+        return
+    # On Windows os.kill(SIGTERM) is TerminateProcess: the relay gets no chance to
+    # remove its own state file, so it is removed here (on POSIX the relay does it).
+    RELAY_STATE.unlink(missing_ok=True)
+    print(f"stopped relay (pid {st['pid']})")
 
 
 def main() -> None:

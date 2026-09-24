@@ -123,6 +123,26 @@ def relay_ws_url(cfg: Config) -> str | None:
     return None
 
 
+# DETACHED_PROCESS / CREATE_NEW_PROCESS_GROUP (Win32 process-creation flags); the
+# subprocess module defines them on Windows only, so their values are spelled out.
+_WIN_DETACHED_PROCESS = 0x00000008
+_WIN_CREATE_NEW_PROCESS_GROUP = 0x00000200
+
+
+def detached_popen_kwargs(os_name: str = os.name) -> dict:
+    """Popen arguments that let the relay outlive the run that starts it — it holds
+    the one approved Chrome connection, and if it dies the next run asks "Allow
+    remote debugging?" again.
+
+    POSIX: its own session, so the starting terminal's Ctrl+C and hangup do not
+    reach it. Windows ignores start_new_session, and there Ctrl+C goes to every
+    process in the console's process group and closing a console ends every process
+    attached to it — so the relay gets its own process group and no console."""
+    if os_name == "nt":
+        return {"creationflags": _WIN_DETACHED_PROCESS | _WIN_CREATE_NEW_PROCESS_GROUP}
+    return {"start_new_session": True}
+
+
 def ensure_relay(cfg: Config) -> str:
     """Return the relay's WebSocket URL, starting the relay first if it is not
     running. Only a fresh start makes Chrome ask "Allow remote debugging?"."""
@@ -135,7 +155,7 @@ def ensure_relay(cfg: Config) -> str:
         proc = subprocess.Popen(
             [sys.executable, "-m", "playconsole.cdp_relay"], env=env,
             stdout=log, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL,
-            start_new_session=True, close_fds=True)
+            close_fds=True, **detached_popen_kwargs())
     print("Connecting to your Chrome — if it shows 'Allow remote debugging?', click "
           f"Allow (waiting up to {cfg.approve_timeout:.0f}s). This is asked once; "
           "later runs reuse the connection.", file=sys.stderr, flush=True)

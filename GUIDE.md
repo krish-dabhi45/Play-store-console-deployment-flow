@@ -32,7 +32,7 @@ required settings are saved, the dashboard opens on its setup screen (§2).
 |---|---|
 | `play-pipeline` | dashboard on `http://127.0.0.1:8770`; opens on its setup screen until the required settings are saved |
 | `play-pipeline setup` | the same settings asked in the terminal instead (optional) |
-| `play-pipeline update` | install the newest release (GitHub `main`) over this one |
+| `play-pipeline update` | install the newest release (GitHub `main`) over this one — see §7 |
 | `play-pipeline --version` | the installed version |
 | `play-pipeline --port 9000 --no-browser` | another port (also `PLAY_DASHBOARD_PORT`); do not open a browser |
 
@@ -68,10 +68,31 @@ uploaded key is accepted only if the pipeline's own loader
 `secrets/play-service-account.json` there. Both are owner-only (`chmod 600`). A
 value set in the shell's environment counts too, since the commands read it first.
 
-Once saved, the dashboard stops asking. Every setting (the four above and the
-rest) is changed later under **Settings** (§5.5); each Validate and Deploy reads
-`.env` fresh, so no restart is needed. `play-pipeline setup` asks the same four in
-the terminal, for a machine where you prefer that.
+Once saved, the dashboard stops asking.
+
+### Change credentials later
+
+A new NVIDIA key, another model, a rotated service-account key or another
+developer id — in the dashboard, sidebar -> **Credentials**:
+
+| Credential | Shown | To change it |
+|---|---|---|
+| `PLAY_DEVELOPER_ID` | the saved id | edit the field |
+| `NVIDIA_API_KEY` | only its last 4 characters, as `••••••••1234` | type the new key; a blank field keeps the saved one |
+| `NVIDIA_MODEL` | the saved model id | edit the field |
+| `PLAY_SERVICE_ACCOUNT_JSON` | the saved key's path and its service account email | **Replace key file (.json)…** — the new key replaces the saved one only after the pipeline's loader accepts it |
+
+**Save changes** checks the values with the code the commands run; an invalid one
+is refused with its reason and nothing is written. On success it lists the keys
+that changed ("Nothing changed" when none did). The next Validate or Deploy uses
+the new values — no restart, no reinstall; updating the package (§7) never
+touches them. They live in `.env` and `secrets/play-service-account.json` of the
+folder `play-pipeline` runs from.
+
+Every other setting is under **Settings** (§5.5), which also links to
+Credentials. In a terminal, `play-pipeline setup` asks the same four again: Enter
+keeps a value, `-` clears it, and the service-account key is given as a file path
+there instead of an upload.
 
 The settings this guide's app-creation steps use:
 
@@ -535,7 +556,9 @@ kill $(lsof -ti tcp:${PLAY_DASHBOARD_PORT:-8770})      # macOS / Linux; -ti prin
   latest background check found no problem), **red** = a Validate/Deploy flagged it.
   A card glows in its colour only while the pointer is over it.
 - **First-run setup** (§2) opens on load while a required setting is missing,
-  and Deploy is refused (`setup_required`) until it is complete.
+  and Deploy is refused (`setup_required`) until it is complete. Afterwards the
+  same four are changed under sidebar -> **Credentials** (§2, "Change credentials
+  later").
 - **Settings** (sidebar → Settings) shows every `.env` setting grouped as in the
   template, with its description, a **required** tag on the four a full run
   needs, and **environment overrides** on any key also set in the dashboard's own
@@ -593,6 +616,94 @@ Only this tool's own creates are in that log; apps people create by hand in the
 console spend the same Google quota but are invisible here.
 
 ---
+
+## 7. Update, pin or remove the installed tool
+
+The installed tool comes from GitHub `main` of this (private) repo. Updating
+replaces only the package. The workspace — `.env`, `secrets/`, `output/` and
+`deploy_runs.db` in the folder you run `play-pipeline` from — is never touched.
+
+`python3` in the commands below must be the Python that runs `play-pipeline`.
+This prints it:
+
+```bash
+head -1 "$(command -v play-pipeline)"
+```
+
+### Update to the newest release
+
+```bash
+play-pipeline --version
+play-pipeline update
+```
+
+`update` runs `<that Python> -m pip install --upgrade
+git+https://github.com/krish-dabhi45/Play-store-console-deployment-flow.git` —
+no `@ref`, so pip takes GitHub's default branch, `main` — then prints the old and
+new version:
+
+| `update` prints | Means | Do |
+|---|---|---|
+| `was play-pipeline A, now play-pipeline B` | installed B | restart the dashboard (below) |
+| `… Same version as before: main has no newer release, or pip reused a cached build` | nothing new on `main`, or pip kept its build | force a fresh build: `python3 -m pip install --force-reinstall --no-cache-dir "git+https://github.com/krish-dabhi45/Play-store-console-deployment-flow.git@main"` |
+| `update failed (pip exit N). The repo is private: …` (exit N) | this machine cannot clone the repo | this must print a commit hash: `git ls-remote https://github.com/krish-dabhi45/Play-store-console-deployment-flow.git HEAD` — if not, give the machine GitHub access |
+| `This is an editable install of the checkout at …` (exit 2) | the dev machine (`pip install -e .`) | update that checkout with `git pull` (below) |
+| `play-pipeline is not pip-installed in this Python — this is a source checkout` (exit 2) | running from a checkout without installing | `git pull` in the checkout |
+
+A dashboard that was running keeps the old code until it is restarted:
+
+```bash
+kill $(lsof -ti tcp:${PLAY_DASHBOARD_PORT:-8770})
+play-pipeline
+```
+
+Start it again from the workspace folder. If the new release needs a setting the
+old one did not, the dashboard opens on its setup screen and asks for it.
+
+### Install one particular version
+
+A release tag or a full commit hash from `main`:
+
+```bash
+python3 -m pip install --force-reinstall "git+https://github.com/krish-dabhi45/Play-store-console-deployment-flow.git@v0.1.1"
+python3 -m pip install --force-reinstall "git+https://github.com/krish-dabhi45/Play-store-console-deployment-flow.git@b91e76958ca53f2be4eb23daff051b7c80b9c7d0"
+```
+
+On 2026-09-23 no release tag exists on GitHub yet (`git ls-remote --tags origin`
+prints nothing), so the `@v…` form fails until [RELEASE.md](RELEASE.md) step 7
+tags a release; the commit form works now (that hash is `0.1.1`, PR #10). A
+short hash also works; pip warns `Did not find branch or tag …, assuming revision`.
+The next `play-pipeline update` moves the machine back to `main`.
+
+### On the dev machine
+
+An editable install (`pip install -e .`) runs the checkout's files directly:
+
+```bash
+git pull
+kill $(lsof -ti tcp:${PLAY_DASHBOARD_PORT:-8770})
+play-pipeline
+```
+
+No reinstall is needed, except after `pyproject.toml` changes its dependencies or
+the `play-pipeline` command itself — then run `pip install -e .` again. `pip show
+play-pipeline` reports the version of the last `pip install -e .`;
+`play-pipeline --version` reads the code, so trust that one.
+
+### Remove it
+
+```bash
+python3 -m pip uninstall play-pipeline
+```
+
+This removes the command and the package. Workspace folders stay as they are;
+delete them yourself if you want them gone — `.env` holds the NVIDIA API key and
+`secrets/` the service-account key.
+
+All of §7 was run on 2026-09-23 in a throwaway environment against the real repo:
+install from `main` (`0.0.1`), `update` (`was 0.0.1, now 0.0.1` plus the
+same-version note, exit 0), install by full and short commit hash (`0.1.1`),
+the forced fresh build of `main` (`0.0.1`), and uninstall.
 
 ## Not supported
 
@@ -714,6 +825,10 @@ call 4 answers `403`, so the run ends with exit 3 — expected.
 
 | Message / symptom | Cause | Fix |
 |---|---|---|
+| `update failed (pip exit N). The repo is private: …` | this machine cannot `git clone` the repo | §7: `git ls-remote …` must print a hash |
+| `This is an editable install of the checkout at …` (exit 2, from `update`) | the dev machine | `git pull` in the checkout (§7) |
+| `Same version as before: …` (from `update`) | no newer release on `main`, or a cached pip build | §7: the `--force-reinstall --no-cache-dir` command |
+| `port 8770 is already in use (another dashboard?)` | a dashboard is already running | stop it: `kill $(lsof -ti tcp:8770)`, or `play-pipeline --port 8771` |
 | `a package name is required` (exit 1) | no `--package` and `PLAY_APP_PACKAGE` empty | pass `--package` or set it in `.env` |
 | `invalid package name '…'` / `package name is N characters` / `app name is N characters` (exit 1) | breaks the rules in §2 | fix the value |
 | `package name is already in use (Play Console availability 4); nothing was created` (exit 1) | another app (any account) owns it | choose another package |
@@ -730,5 +845,6 @@ call 4 answers `403`, so the run ends with exit 3 — expected.
 | `session login required` (exit 2) | the attached Chrome is not signed in (login page, or no `SAPISID` cookie) | sign in at `play.google.com/console` in that Chrome (§3) |
 | `the Play Console tab did not finish loading` (exit 1) | the console page did not load within 30 s | check the network / that `play.google.com` opens in that Chrome, then re-run — nothing was sent |
 | `no Chrome with remote debugging found` (exit 2) | nothing is listening on `PLAY_CDP_PORT` and no `DevToolsActivePort` file was found | do §3 |
-| Chrome asks "Allow remote debugging?" on every run | the relay is not staying up | read `secrets/cdp_relay.log`; after a Chrome restart one new Allow is normal |
+| Chrome asks "Allow remote debugging?" on every run | the relay (the process that keeps the one approved connection) is not staying up | read `secrets/cdp_relay.log`. After a Chrome restart or `python -m playconsole.cdp_relay --stop`, one new Allow is normal. On Windows, versions before the fix below lost the relay on every run: update (§7) |
+| `error: the Chrome relay could not connect: … add_signal_handler … NotImplementedError` (Windows, exit 2) | the relay registered POSIX signal handlers, which asyncio does not have on Windows, and died right after Allow; it was also started inside the run's console, so Ctrl+C or closing that terminal ended it | fixed in `playconsole/cdp_relay.py` / `cdp.py`: handlers only where asyncio has them, and on Windows the relay starts detached (own process group, no console). Update (§7), run again, click Allow once |
 | `no app name` (exit 2) | no argument and `PLAY_APP_NAME` empty | pass the name or set it |

@@ -285,3 +285,15 @@ def test_missing_setup_says_whether_something_is_there(tmp_path, monkeypatch):
     (tmp_path / "secrets" / "play-service-account.json").write_text("{}")
     sa = next(m for m in settings.setup_missing(env) if m["key"] == "PLAY_SERVICE_ACCOUNT_JSON")
     assert sa["kind"] == "invalid" and "not a valid service-account key" in sa["message"]
+
+
+def test_snapshot_names_the_saved_service_account(tmp_path, monkeypatch):
+    """The Credentials screen shows which account the saved key belongs to."""
+    monkeypatch.chdir(tmp_path)
+    env = tmp_path / ".env"
+    assert settings.snapshot(env)["service_account"]["client_email"] is None
+    settings.save_service_account(sa_key_text(client_email="old@p.iam.gserviceaccount.com"), env)
+    assert settings.snapshot(env)["service_account"]["client_email"] == "old@p.iam.gserviceaccount.com"
+    settings.save_service_account(sa_key_text(client_email="new@p.iam.gserviceaccount.com"), env)
+    sa = settings.snapshot(env)["service_account"]
+    assert sa == {"path": "secrets/play-service-account.json", "client_email": "new@p.iam.gserviceaccount.com"}
