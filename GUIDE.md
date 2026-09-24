@@ -638,31 +638,34 @@ play-pipeline --version
 play-pipeline update
 ```
 
-The same two commands on macOS, Linux and Windows. Close every dashboard window
-first on Windows (Ctrl+C in it); a dashboard keeps `play-pipeline.exe` running.
+The same two commands on macOS, Linux and Windows. `update` runs pip itself and
+ends when the update does; its exit code is pip's. A dashboard that is running
+keeps working and keeps its old code until you restart it.
+
+**Windows, what happens underneath:** `play-pipeline` there is `play-pipeline.exe`,
+and pip has to move that file. Windows lets a running `.exe` be moved, but not while
+a process holds it open, and up to 0.0.5 our own process did: Python's
+`importlib.metadata` kept the `.exe` (also a zip, first on `sys.path`) open. From
+0.0.6 the process takes it off `sys.path` first, so `update` renames its own `.exe`
+to `play-pipeline.exe.<pid>.old` and pip writes a new one. The next `play-pipeline`
+start deletes the `.old` file.
 
 **Windows, installed version 0.0.3 or older:** use `py -m play_pipeline update`, with
-every dashboard closed, for the update that brings you to 0.0.4 or later. `update`
-runs the code already installed, and up to 0.0.3 that code ran pip from inside the
-running `play-pipeline.exe`. That failed with `[WinError 32]` and left the package
-removed (next section but one). 0.0.3 had the hand-off, but it never triggered on
-real Windows (it looked for `.exe` in `sys.argv[0]`, which pip's launcher strips).
-0.0.4 is verified on a Windows runner by `.github/workflows/tests.yml`.
+every dashboard closed, for the update that brings you to 0.0.6. `update` runs the
+code already installed, and up to 0.0.3 that code ran pip from inside the running
+`play-pipeline.exe`. That failed with `[WinError 32]` and left the package removed
+(next section but one).
 
-What Windows needs, and what `update` does about it: there `play-pipeline` is
-`play-pipeline.exe`, a launcher that stays running until the command ends. The
-update must remove that file, and Windows cannot remove a running `.exe`. So on
-Windows `play-pipeline update` starts `python.exe -m play_pipeline update` and exits.
-That process waits until `play-pipeline.exe` is released (up to 30 s), then runs
-pip. Its output appears after your prompt returns. The update is done at the line
-`was play-pipeline …, now …`.
+**Windows, installed version 0.0.4 or 0.0.5:** `play-pipeline update` works, but
+that one update runs the old code: it hands pip to a background `python.exe`, your
+prompt returns at once, and the update is done at the line `was play-pipeline …,
+now …` printed below it. Close every dashboard first. From 0.0.6 on, the command
+waits for the update.
 
-On Windows the exit code of `play-pipeline update` says only that the hand-off
-started: it is 0 even when the update then fails, because the command must end
-before pip can replace its `.exe`. Read the output: success is the `was …, now …`
-line, failure is `update failed (pip exit N)`. A script that needs the real exit
-code runs `py -m play_pipeline update` (every dashboard closed), which runs pip
-itself and returns pip's result.
+**Windows, a dashboard started by 0.0.5 or older still running:** it holds the
+`.exe` open, so `update` refuses with `Nothing was changed. … is held open by
+another process` (exit 2). Stop that dashboard (Ctrl+C in its window) and run
+`play-pipeline update` again.
 
 A `--user` install is updated with `--user`, so it stays in your user site and the
 command you type stays where it was.
@@ -680,8 +683,7 @@ new version:
 |---|---|---|
 | `was play-pipeline A, now play-pipeline B` | installed B | restart the dashboard (below) |
 | `… Same version as before: main has no newer release, or pip reused a cached build` | nothing new on `main`, or pip kept its build | force a fresh build: `python3 -m pip install --force-reinstall --no-cache-dir "git+https://github.com/krish-dabhi45/Play-store-console-deployment-flow.git@main"` |
-| `Windows cannot replace play-pipeline.exe while it runs this command, so the update continues in … (pid N) …` | Windows: the update was handed to python.exe | wait for its `was play-pipeline …, now …` line below your prompt |
-| `Nothing was changed. …play-pipeline.exe is still in use …, by another process …` (exit 2) | Windows: a dashboard started with `play-pipeline` still runs | Ctrl+C in the dashboard window, then `play-pipeline update` again |
+| `Nothing was changed. …play-pipeline.exe is held open by another process …` (exit 2) | Windows: a dashboard or run started by 0.0.5 or older still runs | Ctrl+C in that window, then `play-pipeline update` again |
 | `update failed (pip exit N); pip's ERROR line above says why.` (exit N) | pip failed; its own `ERROR:` line names the cause | if the ERROR is about cloning: `git ls-remote https://github.com/krish-dabhi45/Play-store-console-deployment-flow.git HEAD` must print a commit hash — else give the machine GitHub access |
 | … `The failed pip run removed the installed package. Reinstall it:` | pip does not roll back a removal that fails part-way | run the reinstall command it prints (next section) |
 | `This is an editable install of the checkout at …` (exit 2) | the dev machine (`pip install -e .`) | update that checkout with `git pull` (below) |
