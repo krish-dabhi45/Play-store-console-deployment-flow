@@ -86,16 +86,43 @@ def _launcher_exe() -> str | None:
     return None
 
 
+def _delete_access_error(path: str) -> int:
+    """Windows: 0 if `path` could be moved or deleted now, else the Win32 error.
+    Asks CreateFileW for DELETE access while sharing everything: exactly what
+    pip's uninstall needs (it moves the file), and refused with WinError 32 only
+    while another handle holds the file without delete sharing. Nothing is
+    changed. Python's open() cannot tell this: it goes through the C runtime,
+    which reports errno 13 with no winerror for "in use" and "no permission" alike
+    (measured on windows-latest, 2026-09-24)."""
+    import ctypes
+    from ctypes import wintypes
+    k32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    k32.CreateFileW.restype = wintypes.HANDLE
+    k32.CreateFileW.argtypes = [wintypes.LPCWSTR, wintypes.DWORD, wintypes.DWORD, wintypes.LPVOID,
+                                wintypes.DWORD, wintypes.DWORD, wintypes.HANDLE]
+    delete, share_all, open_existing = 0x00010000, 0x7, 3
+    handle = k32.CreateFileW(path, delete, share_all, None, open_existing, 0, None)
+    if handle == wintypes.HANDLE(-1).value:
+        return ctypes.get_last_error()
+    k32.CloseHandle(handle)
+    return 0
+
+
 def _in_use(path: str) -> bool:
-    """True while a process runs the .exe. Windows then refuses to open it for
-    writing with a sharing violation (WinError 32), the same error pip's uninstall
-    hit. Other failures (no write permission: WinError 5) are not "in use" and are
-    left for pip to report. Opened and closed without writing: nothing changes."""
-    try:
-        with open(path, "r+b"):
-            return False
-    except OSError as e:
-        return getattr(e, "winerror", None) == 32
+    """True while a process runs the .exe (ERROR_SHARING_VIOLATION, 32), the error
+    pip's uninstall hit. Access denied (5) and the rest are not "in use"; pip
+    reports those itself."""
+    return _delete_access_error(path) == 32
+
+
+def _running_from(exe: str) -> bool:
+    """Is this process the one play-pipeline.exe started? pip's generated script
+    strips ".exe" from sys.argv[0] before calling main() (sys.argv[0] =
+    re.sub(r'(-script\\.pyw|\\.exe)?$', '', sys.argv[0])), so a run from the .exe
+    sees its path without the suffix; comparing against the .exe path itself never
+    matched, and 0.0.4 ran pip from inside the running .exe."""
+    here = os.path.normcase(os.path.abspath(sys.argv[0]))
+    return here in (os.path.normcase(exe), os.path.normcase(os.path.splitext(exe)[0]))
 
 
 def _quoted(path: str) -> str:
@@ -170,8 +197,7 @@ def update(force: bool, handed_off: bool = False) -> int:
         return 2
     if _ON_WINDOWS:
         exe = _launcher_exe()
-        if not handed_off and exe and \
-                os.path.normcase(os.path.abspath(sys.argv[0])) == os.path.normcase(exe):
+        if not handed_off and exe and _running_from(exe):
             return _hand_off_update(force)
         refusal = _windows_lock_refusal(exe, handed_off)
         if refusal:

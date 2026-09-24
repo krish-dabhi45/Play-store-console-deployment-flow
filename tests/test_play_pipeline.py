@@ -249,31 +249,32 @@ def windows_install(tmp_path, monkeypatch):
     monkeypatch.setattr(cli, "_ON_WINDOWS", True)
     monkeypatch.setattr(cli, "_install_kind", lambda: ("installed", ""))
     monkeypatch.setattr(cli, "_launcher_exe", lambda: str(exe))
+    monkeypatch.setattr(cli, "_delete_access_error", lambda path: 0)   # free unless _locked()
     pip_calls = []
     monkeypatch.setattr(cli.subprocess, "call", lambda cmd: pip_calls.append(cmd) or 0)
     monkeypatch.setattr(cli.subprocess, "run", lambda *a, **k: type("R", (), {"stdout": "play-pipeline 9.9.9", "returncode": 0})())
     return exe, pip_calls
 
 
-def _sharing_violation():
-    e = PermissionError(13, "The process cannot access the file because it is being used by another process")
-    e.winerror = 32                      # what Windows sets; OSError.winerror exists only there
-    return e
-
-
 def _locked(monkeypatch, exe, times=None):
-    """What Windows does while a process runs the .exe: opening it for writing fails
-    with WinError 32. `times`: stays locked for that many checks (the launcher
-    exiting), else for good (a dashboard still running)."""
-    real_open, left = open, [times]
+    """What Windows answers while a process runs the .exe: DELETE access refused with
+    ERROR_SHARING_VIOLATION (32), measured on windows-latest. `times`: locked for
+    that many checks (the launcher exiting), else for good (a dashboard running)."""
+    left = [times]
 
-    def fake_open(path, *a, **k):
-        if str(path) == str(exe) and a and "+" in a[0] and (left[0] is None or left[0] > 0):
-            if left[0] is not None:
-                left[0] -= 1
-            raise _sharing_violation()
-        return real_open(path, *a, **k)
-    monkeypatch.setattr("builtins.open", fake_open)
+    def answer(path):
+        assert path == str(exe)
+        if left[0] is None:
+            return 32
+        left[0] -= 1
+        return 32 if left[0] >= 0 else 0
+    monkeypatch.setattr(cli, "_delete_access_error", answer)
+
+
+# pip's generated script strips ".exe" before main(): sys.argv[0] is this, measured
+# on windows-latest inside a real play-pipeline.exe run.
+def _argv0(exe):
+    return str(exe)[:-len(".exe")]
 
 
 def test_update_typed_as_play_pipeline_hands_pip_to_python_and_returns(windows_install, monkeypatch, capsys):
@@ -282,7 +283,7 @@ def test_update_typed_as_play_pipeline_hands_pip_to_python_and_returns(windows_i
     runs pip: it starts python.exe to do it and exits, releasing the file."""
     exe, pip_calls = windows_install
     _locked(monkeypatch, exe)
-    monkeypatch.setattr(cli.sys, "argv", [str(exe), "update"])
+    monkeypatch.setattr(cli.sys, "argv", [_argv0(exe), "update"])
     started = []
     monkeypatch.setattr(cli.subprocess, "Popen", lambda cmd: started.append(cmd) or type("P", (), {"pid": 4242})())
     assert cli.update(force=False) == 0
@@ -293,7 +294,7 @@ def test_update_typed_as_play_pipeline_hands_pip_to_python_and_returns(windows_i
 
 def test_force_is_passed_to_the_handed_off_update(windows_install, monkeypatch):
     exe, _ = windows_install
-    monkeypatch.setattr(cli.sys, "argv", [str(exe), "update", "--force"])
+    monkeypatch.setattr(cli.sys, "argv", [_argv0(exe), "update", "--force"])
     started = []
     monkeypatch.setattr(cli.subprocess, "Popen", lambda cmd: started.append(cmd) or type("P", (), {"pid": 1})())
     cli.update(force=True)
@@ -340,23 +341,20 @@ def test_hidden_handed_off_flag_reaches_update(monkeypatch):
     assert cli.main(["update", "--handed-off"]) == 0 and seen == [(False, True)]
 
 
-def test_in_use_only_for_a_sharing_violation(tmp_path, monkeypatch):
-    """No write permission (WinError 5) is not "in use": saying a dashboard holds
-    the file would be wrong, so it is left to pip to report."""
-    f = tmp_path / "play-pipeline.exe"
-    f.write_bytes(b"MZ")
-    denied = PermissionError(13, "Access is denied")
-    denied.winerror = 5
-    monkeypatch.setattr("builtins.open", lambda *a, **k: (_ for _ in ()).throw(denied))
-    assert cli._in_use(str(f)) is False
-    monkeypatch.setattr("builtins.open", lambda *a, **k: (_ for _ in ()).throw(_sharing_violation()))
-    assert cli._in_use(str(f)) is True
+def test_in_use_only_for_a_sharing_violation(monkeypatch):
+    """Access denied (5) is not "in use": saying a dashboard holds the file would be
+    wrong, so it is left to pip to report."""
+    for err, expected in ((32, True), (5, False), (0, False)):
+        monkeypatch.setattr(cli, "_delete_access_error", lambda path, err=err: err)
+        assert cli._in_use("x.exe") is expected
 
 
-def test_in_use_is_false_for_a_free_file_and_leaves_it_unchanged(tmp_path):
-    f = tmp_path / "play-pipeline.exe"
-    f.write_bytes(b"MZ-original")
-    assert cli._in_use(str(f)) is False and f.read_bytes() == b"MZ-original"
+def test_running_from_the_exe_matches_the_path_pip_leaves_in_argv(monkeypatch, tmp_path):
+    exe = str(tmp_path / "Scripts" / "play-pipeline.exe")
+    for argv0, expected in ((exe[:-4], True), (exe, True),
+                            (str(tmp_path / "Lib" / "play_pipeline" / "__main__.py"), False)):
+        monkeypatch.setattr(cli.sys, "argv", [argv0, "update"])
+        assert cli._running_from(exe) is expected, argv0
 
 
 def test_a_failed_pip_run_names_its_own_error_and_checks_the_install(monkeypatch, capsys):
