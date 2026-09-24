@@ -32,6 +32,9 @@
   "urls": {
     "privacy_policy_url": "https://rotashiftbook.com/privacy"
   },
+  "app_content": {
+    "collects_user_data": true
+  },
   "release": {
     "track": "production",
     "aab_path": null,

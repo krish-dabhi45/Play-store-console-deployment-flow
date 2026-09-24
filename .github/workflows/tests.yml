@@ -1,0 +1,72 @@
+# Runs on every push and pull request, on real Windows and macOS runners.
+#
+# tests:          the offline suite (no browser, no Play Console, no LLM).
+# windows-update: the 2026-09-24 bug on a real Windows machine. `play-pipeline
+#                 update` typed at the prompt runs from play-pipeline.exe, which pip
+#                 must replace; up to 0.0.2 that deleted the package. It must hand
+#                 pip to python.exe and leave a working install. A dashboard holding
+#                 the .exe must make `update` change nothing.
+name: tests
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  tests:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, macos-latest]
+        python: ["3.10", "3.14"]          # requires-python floor, and what Windows runs
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python }}
+      - run: python -m pip install -e . pytest
+      - run: python -m pytest tests -q
+
+  windows-update:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.14"
+      - name: Let pip clone this private repo, as `update` does
+        run: git config --global url."https://x-access-token:${{ github.token }}@github.com/".insteadOf "https://github.com/"
+      - name: Install this commit (not editable, like a user machine)
+        run: python -m pip install .
+      - name: play-pipeline update, typed at the prompt
+        shell: pwsh
+        run: |
+          $out = play-pipeline update 2>&1 | Out-String    # the pipe stays open until the handed-off pip ends
+          Write-Output $out
+          if ($LASTEXITCODE -ne 0) { throw "play-pipeline update exited $LASTEXITCODE" }
+          if ($out -notmatch 'continues in .+ \(pid (\d+)\)') { throw "update did not hand pip to python.exe" }
+          Wait-Process -Id ([int]$Matches[1]) -Timeout 600 -ErrorAction SilentlyContinue
+          if ($out -match 'WinError 32') { throw "pip hit the locked play-pipeline.exe" }
+          if ($out -notmatch 'was play-pipeline \S+, now play-pipeline \S+') { throw "the handed-off update did not finish" }
+          python -c "import play_pipeline"
+          if ($LASTEXITCODE -ne 0) { throw "the package is gone after update" }
+          play-pipeline --version
+          if ($LASTEXITCODE -ne 0) { throw "play-pipeline does not start after update" }
+      - name: update while a dashboard runs changes nothing
+        shell: pwsh
+        run: |
+          python -m pip install --force-reinstall --no-deps .   # back to this commit's code
+          $dash = Start-Process play-pipeline -ArgumentList '--no-browser', '--port', '8799' -PassThru
+          Start-Sleep -Seconds 5
+          $out = python -m play_pipeline update 2>&1 | Out-String
+          $rc = $LASTEXITCODE
+          Write-Output $out
+          Stop-Process -Id $dash.Id -Force
+          if ($rc -ne 2 -or $out -notmatch 'Nothing was changed') { throw "update ran pip while the dashboard held play-pipeline.exe (exit $rc)" }
+          python -c "import play_pipeline"
+          if ($LASTEXITCODE -ne 0) { throw "the package is gone" }

@@ -20,6 +20,9 @@
   "urls": {
     "privacy_policy_url": "https://pritgolakiya.blogspot.com/2026/06/privacy-policy.html"
   },
+  "app_content": {
+    "collects_user_data": true
+  },
   "release": {
     "track": "internal",
     "aab_path": null,

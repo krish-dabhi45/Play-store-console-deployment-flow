@@ -144,6 +144,23 @@ def test_missing_app_shell_says_run_playconsole(run):
 # asserts the reason outlived the process.
 
 
+def test_a_403_at_validate_names_the_account_app_and_permissions(run, cfg, tmp_path, caplog):
+    """2026-09-24, com.kerf.cutlist: created seconds earlier, edits.insert worked
+    (account-level "View app information" covers new apps) and validate answered 403.
+    The halt said only "check the service account's permissions"; it must name who
+    was refused, on which app, and the app permission each staged step needs."""
+    key = tmp_path / "sa.json"
+    key.write_text('{"client_email": "deployer@proj.iam.gserviceaccount.com"}')
+    svc = FakeSvc(_fresh_app(**{"edits.validate": http_error(403, "The caller does not have permission")}))
+    with pytest.raises(Exception):
+        run(svc, config=cfg.model_copy(update={"service_account_json": str(key)}))
+    hint = next(r.getMessage() for r in caplog.records if "AUTH: Google refused" in r.getMessage())
+    assert "deployer@proj.iam.gserviceaccount.com" in hint and "com.acme" in hint
+    assert '"Manage store presence"' in hint and '"Release apps to testing tracks"' in hint
+    assert "Release to production" not in hint                   # the spec's track is not production
+    assert "commit" not in [p.split(".")[-1] for p in svc.paths()]
+
+
 def test_an_auth_failure_reading_state_is_ledgered(run):
     svc = FakeSvc({"edits.insert": http_error(401, "caller lacks permission")})
     with pytest.raises(Exception):

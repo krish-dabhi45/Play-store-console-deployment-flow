@@ -366,11 +366,11 @@ playconsole`, §5), from your input's `app_content` block and `urls.privacy_poli
 |---|---|---|
 | Privacy policy | `urls.privacy_policy_url` | the URL — **required**: `run` and the dashboard's Deploy refuse to start without it (`privacy.missing`), before manufacture |
 | Ads | `app_content.contains_ads` | yes / no — **default yes** |
-| Advertising ID | `app_content.uses_advertising_id` | **default: read from `release.aab_path`** — "No" when no module manifest declares `com.google.android.gms.permission.AD_ID`. `false` with a bundle that declares it is blocked (`ad_id.contradicts_bundle`). `true` (or no bundle and no answer) leaves it for the console, with a note |
+| Advertising ID | `app_content.uses_advertising_id` (dashboard: App content -> Advertising ID) | **default: read from `release.aab_path`** — "No" when no module manifest declares `com.google.android.gms.permission.AD_ID`. `false` with a bundle that declares it is blocked (`ad_id.contradicts_bundle`). `true` (or no bundle and no answer) leaves it for the console, with a note |
 | App category | `app.category` | the category, as given in the input |
 | Contact details | `contact.email/website/phone` | as given |
 | Target audience | `app_content.target_age_bands` | age bands — **default all of 13_15, 16_17, 18_PLUS** (everyone 13 and up) |
-| Data safety | `app_content.collects_user_data` | **"No" — collects/shares no required user data — saved, by default.** Set it `true` and give `data_safety.csv_path` to send the real answers instead (deploy stage) |
+| Data safety | `app_content.collects_user_data` | **"No" — collects/shares no required user data — saved, by default.** A full run is blocked (`data_safety.contradicts_collected`) when `data_safety.collected` records any data as collected or shared and this is not `true`. Set it `true` and give `data_safety.csv_path` to send the real answers instead (deploy stage) |
 | App access (sign-in) | `app_content.sign_in_required` | "not restricted" when `false` |
 | Financial / Health / Government | `app_content.has_financial_features` / `has_health_features` / `is_government_app` | the "none / no" declaration when `false` |
 | Content rating | `app_content.rate_content_all_no` | IARC 10.0 as **"All other app types"**, contact = `contact.email`, and **No** to every section — Downloaded app, User content sharing, Online content, Promotion or sale of age-restricted products or activities, Miscellaneous — then calculated and applied (rates Everyone / PEGI 3) |
@@ -378,11 +378,12 @@ playconsole`, §5), from your input's `app_content` block and `urls.privacy_poli
 Only the **"no / none"** side of sign-in, financial, health, government and
 advertising ID is available (that is all that was captured), and content rating is only the all-"No"
 questionnaire — so set any of those `true` **only** if it is true, and then finish
-that one page in the console. `data_safety.collected` is notes for a human and does
-not change what is sent: Data safety is answered "No" unless
+that one page in the console. Data safety is answered "No" unless
 `app_content.collects_user_data` is `true`, and then the real answers need
 `data_safety.csv_path` (without it the form is left unset and Google blocks review) —
-see §5.2 Data safety.
+see §5.2 Data safety. `data_safety.collected` is never sent, but it must agree with
+that answer: data recorded there as collected or shared with `collects_user_data`
+not `true` blocks a full run, because the "No" would be false.
 
 #### 5.2b Store listing graphics
 
@@ -438,8 +439,8 @@ declarations. Two other states, both explicit:
   and the run says so at input validation, before manufacture. Google blocks review
   until it is complete.
 
-`data_safety.collected` is notes for whoever fills the export; it is never sent and
-never changes what is sent.
+`data_safety.collected` is notes for whoever fills the export. It is never sent, but
+a full run refuses to answer "No" against it (`data_safety.contradicts_collected`).
 
 #### Run one stage at a time
 
@@ -868,9 +869,10 @@ call 4 answers `403`, so the run ends with exit 3 — expected.
 |---|---|---|
 | `update failed (pip exit N); pip's ERROR line above says why.` | pip failed; its `ERROR:` line names the cause | §7 |
 | `ERROR: … [WinError 32] … play-pipeline.exe`, then `No module named 'play_pipeline'` | Windows: `play-pipeline update` from version 0.0.2 or older | §7 "Repair an install an update left half-removed" |
+| `AUTH: Google refused <service account> on <package>` … `The caller does not have permission` (exit 3), often right after the app was created | The service account can open the app (account-level "View app information" covers new apps) but lacks the app permission a staged step needs. Permissions granted for chosen apps do not reach an app created later | Play Console of the account that owns the app -> Users and permissions -> the service account -> App permissions: add the app with the permissions the message lists (listing: "Manage store presence"; release: "Release apps to testing tracks" / "Release to production, exclude devices, and use Play App Signing"), or grant them for all apps. Then run again; nothing was committed |
 | `This is an editable install of the checkout at …` (exit 2, from `update`) | the dev machine | `git pull` in the checkout (§7) |
 | `Same version as before: …` (from `update`) | no newer release on `main`, or a cached pip build | §7: the `--force-reinstall --no-cache-dir` command |
-| `port 8770 is already in use (another dashboard?)` | a dashboard is already running | stop it: `kill $(lsof -ti tcp:8770)`, or `play-pipeline --port 8771` |
+| `port 8770 is already in use (another dashboard?)` | a dashboard is already running | stop it with the command the message prints — macOS: `kill $(lsof -ti tcp:8770)`; Windows (PowerShell): `Stop-Process -Id (Get-NetTCPConnection -LocalPort 8770 -State Listen).OwningProcess` — or `play-pipeline --port 8771` |
 | `a package name is required` (exit 1) | no `--package` and `PLAY_APP_PACKAGE` empty | pass `--package` or set it in `.env` |
 | `invalid package name '…'` / `package name is N characters` / `app name is N characters` (exit 1) | breaks the rules in §2 | fix the value |
 | `package name is already in use (Play Console availability 4); nothing was created` (exit 1) | another app (any account) owns it | choose another package |

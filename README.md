@@ -492,8 +492,9 @@ command that proves it — it opens a real edit, applies every op, runs
 `edits.validate` (Google's own dry run) and deletes the edit in a `finally`. It
 never commits and never posts Data Safety. It needs a service-account key.
 
-**One deploy at a time.** A run is held under an advisory lock on the app
-(`<db>.<package>.lock`); a second concurrent `deploy` or `preflight` of the same
+**One deploy at a time.** A run is held under a lock on the app
+(`<db>.<package>.lock`: `flock` on macOS/Linux, `msvcrt.locking` on Windows; before
+0.0.4 Windows had no lock); a second concurrent `deploy` or `preflight` of the same
 package exits 3 rather than opening a competing edit.
 
 **Image identity.** Google documents `Image.sha256` only as "a sha256 hash of the
@@ -507,7 +508,8 @@ shell was created with, default_locale, locales, category), `concept` (pitch, fe
 website, phone), `urls` (privacy_policy_url), `release` (track, aab_path,
 version_codes, status, user_fraction), `data_safety` (`csv_path` — your Play
 Console export, sent verbatim; `collected[]` — the same facts in plain terms, kept
-for whoever fills the questionnaire, never pushed), `media` (screenshots, icon,
+for whoever fills the questionnaire, never pushed; any entry collected or shared
+blocks a full run unless `app_content.collects_user_data` is `true`), `media` (screenshots, icon,
 feature graphic).
 
 **Console-only — the API has no field for these** (checked against the discovery doc):

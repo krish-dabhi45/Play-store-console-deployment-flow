@@ -3,7 +3,9 @@
 varies (decided by plan.py's diff)."""
 from __future__ import annotations
 
+import json
 import logging
+from pathlib import Path
 
 from ..config import DeployConfig
 from ..errors import CredentialError, ErrorClass, LedgerEntry, classify
@@ -26,6 +28,44 @@ _HALT_MESSAGES = {
         "NOT_FOUND: the app shell does not exist yet (or has no first bundle). Run "
         "`python -m playconsole` to create it first (PRD §22)."),
 }
+
+
+# The Play Console app permission each step needs (Play Console Help, "Add developer
+# account users and manage permissions", answer/9844686). Opening an edit needs only
+# "View app information", which an ACCOUNT-level grant extends to apps added later;
+# these are APP-level, and a grant made for chosen apps does not reach a new one.
+_PERMISSION_FOR = {
+    "set_listing": "Manage store presence",
+    "set_details": "Manage store presence",
+    "set_images": "Manage store presence",
+    "set_data_safety": "Manage policy declarations",
+}
+_RELEASE_PERMISSION = {True: "Release to production, exclude devices, and use Play App Signing",
+                       False: "Release apps to testing tracks"}
+
+
+def _service_account_email(service_account_json: str) -> str:
+    try:
+        return json.loads(Path(service_account_json).read_text())["client_email"]
+    except (OSError, ValueError, KeyError, TypeError):
+        return f"the service account in {service_account_json}"
+
+
+def _auth_hint(cfg: DeployConfig, spec: DeploymentSpec, kinds: list[str]) -> str:
+    """The AUTH halt, said about THIS account, app and run: who was refused, and the
+    permission each staged step needs. Google's 403 names none of them."""
+    perms: list[str] = []
+    for kind in kinds:
+        perm = (_RELEASE_PERMISSION[spec.track.track == "production"]
+                if kind in ("set_track", "upload_bundle") else _PERMISSION_FOR.get(kind))
+        if perm and perm not in perms:
+            perms.append(perm)
+    need = ", ".join(f'"{x}"' for x in perms) or '"View app information (read-only)"'
+    return (f"AUTH: Google refused {_service_account_email(cfg.service_account_json)} on "
+            f"{spec.package_name}. In the Play Console account that owns {spec.package_name}: "
+            f"Users and permissions -> that account -> App permissions must give "
+            f"{spec.package_name} {need}. Permissions granted for chosen apps do not cover an "
+            f"app created after them: add {spec.package_name} there, or grant them for all apps.")
 
 
 class PreconditionError(RuntimeError):
@@ -98,7 +138,8 @@ def record_halt(store: RunStateStore, run_id: str, error_class: ErrorClass,
     return entry_id
 
 
-def handle_error(store: RunStateStore, run_id: str, op_key: str | None, exc: Exception) -> None:
+def handle_error(store: RunStateStore, run_id: str, op_key: str | None, exc: Exception,
+                 auth_hint: str | None = None) -> None:
     """Classify a store-side failure, ledger it, mark the run halted."""
     classified = classify(exc)
     # google_reason is only populated from a structured HttpError body; for a
@@ -110,7 +151,9 @@ def handle_error(store: RunStateStore, run_id: str, op_key: str | None, exc: Exc
                 raw_detail=classified.raw_detail)
     # CredentialError already states its own fix (the file/env var); the generic
     # AUTH hint would send the operator to Play Console permissions instead.
-    hint = None if isinstance(exc, CredentialError) else _HALT_MESSAGES.get(classified.error_class)
+    hint = None if isinstance(exc, CredentialError) else (
+        auth_hint if auth_hint and classified.error_class == ErrorClass.AUTH
+        else _HALT_MESSAGES.get(classified.error_class))
     if hint:
         log.error("halt: run=%s %s", run_id, hint)
     store.mark_status(run_id, "halted")
@@ -122,7 +165,7 @@ def _read(cfg: DeployConfig, svc, store: RunStateStore, run_id: str, spec: Deplo
             lambda: get_state(svc, spec, resume_edit_id=store.get_edit(run_id)),
             cfg.max_retries, cfg.backoff_cap_s)
     except Exception as e:
-        handle_error(store, run_id, "read_state", e)
+        handle_error(store, run_id, "read_state", e, _auth_hint(cfg, spec, []))
         if classify(e).error_class == ErrorClass.NOT_FOUND:
             raise PreconditionError(_HALT_MESSAGES[ErrorClass.NOT_FOUND]) from e
         raise
@@ -207,7 +250,7 @@ def _deploy_locked(cfg: DeployConfig, spec: DeploymentSpec, store: RunStateStore
                        cfg.max_retries, cfg.backoff_cap_s)
         except Exception as e:
             _abandon(svc, store, run_id, spec.package_name, observed.edit_id)
-            handle_error(store, run_id, "data_safety", e)
+            handle_error(store, run_id, "data_safety", e, _auth_hint(cfg, spec, ["set_data_safety"]))
             raise
         store.mark(run_id, "data_safety")
 
@@ -252,7 +295,8 @@ def _deploy_locked(cfg: DeployConfig, spec: DeploymentSpec, store: RunStateStore
                 observed, plan = _read(cfg, svc, store, run_id, spec)
                 edit_id = observed.edit_id
                 continue
-            handle_error(store, run_id, None, e)
+            handle_error(store, run_id, None, e,
+                         _auth_hint(cfg, spec, [op.kind for op in plan.edit_ops()]))
             raise
 
     store.mark_status(run_id, "committed")

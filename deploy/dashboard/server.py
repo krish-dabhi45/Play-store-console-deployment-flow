@@ -28,6 +28,7 @@ from __future__ import annotations
 import errno
 import json
 import os
+import socket
 import subprocess
 import sys
 import threading
@@ -267,14 +268,37 @@ class Handler(BaseHTTPRequestHandler):
         self._json(200, {"stopped": False})
 
 
+class DashboardServer(ThreadingHTTPServer):
+    """ThreadingHTTPServer sets SO_REUSEADDR. On Windows that option lets a second
+    process bind a port another socket is already listening on, so a second
+    dashboard would start without an error and requests would reach either one.
+    SO_EXCLUSIVEADDRUSE makes that bind fail (EADDRINUSE), as it does elsewhere."""
+    if os.name == "nt":
+        allow_reuse_address = False
+
+        def server_bind(self) -> None:
+            self.socket.setsockopt(socket.SOL_SOCKET, socket.SO_EXCLUSIVEADDRUSE, 1)
+            super().server_bind()
+
+
+def stop_command(port: int, os_name: str = os.name) -> str:
+    """The shell command that stops whatever listens on `port`: PowerShell on
+    Windows (no lsof or kill $(…) there), the lsof one elsewhere."""
+    if os_name == "nt":
+        return f"Stop-Process -Id (Get-NetTCPConnection -LocalPort {port} -State Listen).OwningProcess"
+    return f"kill $(lsof -ti tcp:{port})"
+
+
 def serve(host: str = "127.0.0.1", port: int = 8770, open_browser: bool = False) -> int:
     try:
-        httpd = ThreadingHTTPServer((host, port), Handler)
+        httpd = DashboardServer((host, port), Handler)
     except OSError as e:
-        if e.errno != errno.EADDRINUSE:
+        # Windows answers a bind against an exclusively held port (another
+        # dashboard, see DashboardServer) with WSAEACCES rather than EADDRINUSE.
+        if e.errno not in (errno.EADDRINUSE, getattr(errno, "WSAEACCES", errno.EADDRINUSE)):
             raise
         print(f"port {port} is already in use (another dashboard?). Stop it: "
-              f"kill $(lsof -ti tcp:{port})  — or use another port: --port {port + 1}", file=sys.stderr)
+              f"{stop_command(port)}  — or use another port: --port {port + 1}", file=sys.stderr)
         return 1
     port = httpd.server_address[1]                 # the real one when asked for port 0
     wildcard = host in ("0.0.0.0", "::", "")

@@ -31,6 +31,9 @@
   "urls": {
     "privacy_policy_url": "https://gatekeep.app/privacy"
   },
+  "app_content": {
+    "collects_user_data": true
+  },
   "release": {
     "track": "alpha",
     "aab_path": null,

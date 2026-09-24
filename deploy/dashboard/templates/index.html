@@ -91,6 +91,7 @@
 <details id="sec-content"><summary>App content declarations <small>— in Play Console's order</small></summary><div class="grid">
   <label class="radio"><input type="checkbox" data-field="app_content.sign_in_required"> Sign-in required (app access)</label>
   <label class="radio"><input type="checkbox" data-field="app_content.contains_ads" checked> Contains ads</label>
+  <label>Advertising ID<select data-field="app_content.uses_advertising_id"><option value="">Read from the .aab manifest</option><option value="false">Not used (declare "No")</option><option value="true">Used (declare in the console)</option></select><span class="field-msg"></span></label>
   <label class="radio"><input type="checkbox" data-field="app_content.rate_content_all_no" checked> Content rating: all "No"</label>
   <label class="radio"><input type="checkbox" data-field="app_content.collects_user_data"> Collects user data (data safety)</label>
   <label class="radio"><input type="checkbox" data-field="app_content.is_government_app"> Government app</label>
@@ -119,7 +120,7 @@
   <label>Release name<input data-field="release.name" placeholder="Internal 1 - first build"><span class="field-msg"></span></label>
   <label><span>AAB path <small>(blank = listing/details only)</small></span><input data-field="release.aab_path"><span class="field-msg"></span></label>
   <label><span>User fraction <small>(staged rollout, 0–1)</small></span><input data-field="release.user_fraction" data-re="^(0?\.\d+)?$" placeholder="0.05"><span class="field-msg"></span></label>
-  <label class="radio"><input type="checkbox" data-field="release.all_countries" checked> Target all countries</label>
+  <label class="radio"><input type="checkbox" data-field="release.all_countries"> Target all countries</label>
 </div></details>
 
 <details id="sec-datasafety"><summary>Data safety</summary><div class="grid">

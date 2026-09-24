@@ -237,17 +237,20 @@ def test_advertising_id_no_is_sent_only_when_the_bundle_does_not_declare_it(tmp_
     assert "--no-advertising-id" in cli._content_args(_content_input(uses_advertising_id=False))
 
 
-def test_data_safety_is_answered_no_by_default_even_with_collected_notes():
-    """The Data safety answer is 'No', saved — by default, like the other declarations.
-    `data_safety.collected` is notes for a human and must NOT switch it off (that was
-    the regression: the relay example carried notes and its form came out blank)."""
-    inp = PlayInput.model_validate({
+def _with_facts(collected: bool) -> PlayInput:
+    return PlayInput.model_validate({
         "app": {"package_name": "com.acme.habits"}, "concept": {"pitch": "x"},
         "contact": {"email": "d@a.com"}, "release": {"version_codes": [1]},
-        "data_safety": {"collected": [{"data_type": "Photos", "collected": True,
+        "data_safety": {"collected": [{"data_type": "Photos", "collected": collected,
                                        "shared": False, "purpose": ["App functionality"],
                                        "optional": False}]}})
-    assert "--no-data-collection" in " ".join(cli._content_args(inp))
+
+
+def test_data_safety_no_is_sent_only_when_the_input_records_no_collection():
+    """The 'No' declaration is answered by default, but never against the input's own
+    record: data collected or shared means 'No' would be false."""
+    assert "--no-data-collection" in cli._content_args(_with_facts(False))
+    assert "--no-data-collection" not in cli._content_args(_with_facts(True))
 
 
 def test_only_an_explicit_opt_in_switches_the_no_declaration_off():

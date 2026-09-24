@@ -346,7 +346,8 @@ def _content_args(inp) -> list[str]:
     # Data safety: "No" (collects/shares no required user data), saved — by default,
     # like the other declarations. A csv_path carries the real answers instead, and an
     # explicit collects_user_data: true switches the "No" off (a csv_path is then needed).
-    if not inp.data_safety.csv_path and not ac.collects_user_data:
+    if (not inp.data_safety.csv_path and not ac.collects_user_data
+            and not any(f.collected or f.shared for f in inp.data_safety.collected)):
         args += ["--no-data-collection"]
     if not ac.sign_in_required:
         args += ["--no-sign-in-required"]

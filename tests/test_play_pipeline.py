@@ -188,12 +188,21 @@ def test_defaults_carry_the_example_and_version(dashboard):
 
 def test_busy_port_is_a_clear_message_not_a_traceback(capsys):
     from deploy.dashboard.server import serve
+    from deploy.dashboard.server import stop_command
     with socket.socket() as s:
         s.bind(("127.0.0.1", 0))
         s.listen()
-        assert serve("127.0.0.1", s.getsockname()[1]) == 1
+        port = s.getsockname()[1]
+        assert serve("127.0.0.1", port) == 1
     err = capsys.readouterr().err
-    assert "already in use" in err and "lsof -ti tcp:" in err
+    assert "already in use" in err and stop_command(port) in err
+
+
+def test_the_stop_command_is_the_one_for_this_os():
+    from deploy.dashboard.server import stop_command
+    assert stop_command(8770, "posix") == "kill $(lsof -ti tcp:8770)"
+    assert stop_command(8770, "nt") == \
+        "Stop-Process -Id (Get-NetTCPConnection -LocalPort 8770 -State Listen).OwningProcess"
 
 
 # --------------------------------------------------------------------- first-run setup
@@ -359,3 +368,42 @@ def test_a_failed_pip_run_names_its_own_error_and_checks_the_install(monkeypatch
     err = capsys.readouterr().err
     assert "pip's ERROR line above" in err and "The repo is private" not in err
     assert "removed the installed package" in err and "--force-reinstall --no-deps" in err
+
+
+# --------------------------------------------------------------------- dashboard form defaults
+
+def test_every_dashboard_checkbox_starts_at_the_spec_default():
+    """fillForm gives a key the input leaves out the box's `checked` attribute. That
+    attribute must be the spec default: an input without app_content (the kerf
+    example) unticked "Content rating: all No", so the rating was never sent."""
+    from deploy.spec import PlayInput
+    html = (ROOT / "deploy" / "dashboard" / "templates" / "index.html").read_text()
+    boxes = re.findall(r'<input type="checkbox" data-field="([\w.]+)"([^>]*)>', html)
+    assert boxes
+    for df, attrs in boxes:
+        section, key = df.split(".")
+        default = PlayInput.model_fields[section].annotation.model_fields[key].default
+        assert ("checked" in attrs) is default, df
+
+
+def test_the_form_carries_every_app_content_answer():
+    """buildInput rebuilt app_content from the form alone, so an answer with no
+    control (uses_advertising_id) was dropped and the Advertising ID was never sent."""
+    from deploy.spec import InputAppContent
+    html = (ROOT / "deploy" / "dashboard" / "templates" / "index.html").read_text()
+    controls = set(re.findall(r'data-field="app_content\.(\w+)"', html))
+    assert set(InputAppContent.model_fields) == controls
+    select = re.search(r'<select data-field="app_content.uses_advertising_id">(.*?)</select>', html).group(1)
+    assert re.findall(r'value="(\w*)"', select) == ["", "false", "true"]
+
+
+def test_a_second_dashboard_on_the_same_port_is_refused(capsys):
+    """Two real dashboards: the second must get the message, never share the port
+    (Windows SO_REUSEADDR allowed exactly that) and never a traceback."""
+    from deploy.dashboard.server import DashboardServer, Handler, serve
+    first = DashboardServer(("127.0.0.1", 0), Handler)
+    try:
+        assert serve("127.0.0.1", first.server_address[1]) == 1
+    finally:
+        first.server_close()
+    assert "already in use" in capsys.readouterr().err

@@ -215,29 +215,6 @@ kill $(lsof -ti tcp:8770)
 play-pipeline
 ```
 
----
-
-## Whole thing, once you know it
-
-```bash
-git fetch origin && git show origin/main:play_pipeline/__init__.py | grep __version__
-V=0.1.2
-PYTHONPATH=. python3 -m pytest tests/ -q
-sed -i '' "s/^__version__ = .*/__version__ = \"$V\"/" play_pipeline/__init__.py
-rm -rf /tmp/pp-check && python3 -m venv /tmp/pp-check && /tmp/pp-check/bin/pip install -q . && /tmp/pp-check/bin/play-pipeline --version
-git add -A && git commit -m "$V: <one concrete sentence>"
-git fetch origin && git log --oneline HEAD..origin/main
-git push origin dev && git push origin dev:main
-git fetch origin && git tag -a "v$V" -m "$V" origin/main && git push origin "v$V"
-git show origin/main:play_pipeline/__init__.py | grep __version__
-```
-
-`V` must be higher than the first line prints. Add the release-log row before the
-commit. The fast-forward check must print nothing. Then `play-pipeline update` on
-each machine.
-
----
-
 ## Rollback
 
 Shipped something broken and need a working version on a machine now — install
@@ -316,13 +293,3 @@ own `play-pipeline setup` and its own keys.
 folder starts a separate, empty setup.
 
 ---
-
-## Release log
-
-Newest first. One row per release, added in step 4, in the same commit as the
-version bump. The Ref column is the tag, because that is what you install to roll
-back; an untagged release shows its commit on `main` instead.
-
-| Version | Date | Ref | Change |
-|---|---|---|---|
-| 0.1.1 | 2026-09-23 | `b91e769` (PR #10, untagged) | First packaged release on `main`: `pip install git+…` provides the `play-pipeline` command, which opens the dashboard (setup screen until `.env` is complete), plus `play-pipeline setup` and `play-pipeline update`. Also ships the listing-text and input-validator changes from `fe5770a`. `0.1.0` was bumped on `dev` but never reached `main`. |

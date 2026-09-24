@@ -29,6 +29,7 @@ function setList(list, arr) {
 function buildInput() {
   const v = (df) => (field(df) ? field(df).value.trim() : "");
   const b = (df) => (field(df) ? field(df).checked : false);
+  const tri = (df) => ({ true: true, false: false }[v(df)] ?? null);   // "" = not answered
   const bands = $$("[data-band]").filter((c) => c.checked).map((c) => c.dataset.band);
   const uf = v("release.user_fraction");
   const ds = { ...(BASE.data_safety || {}), collected: (BASE.data_safety || {}).collected || [] };
@@ -54,7 +55,9 @@ function buildInput() {
     },
     data_safety: ds,
     app_content: {
+      ...(BASE.app_content || {}),
       contains_ads: b("app_content.contains_ads"), target_age_bands: bands,
+      uses_advertising_id: tri("app_content.uses_advertising_id"),
       sign_in_required: b("app_content.sign_in_required"),
       has_financial_features: b("app_content.has_financial_features"),
       has_health_features: b("app_content.has_health_features"),
@@ -73,7 +76,9 @@ function buildInput() {
 function fillForm(o) {
   BASE = o || {};
   const set = (df, val) => { const e = field(df); if (e) e.value = val == null ? "" : val; };
-  const chk = (df, val) => { const e = field(df); if (e) e.checked = !!val; };
+  // A key the input leaves out takes the spec default, which the box's `checked`
+  // attribute carries (tests pin the two together) — never false.
+  const chk = (df, val) => { const e = field(df); if (e) e.checked = val == null ? e.defaultChecked : !!val; };
   const a = o.app || {}, c = o.concept || {}, ct = o.contact || {}, u = o.urls || {},
         r = o.release || {}, ac = o.app_content || {}, m = o.media || {};
   set("app.package_name", a.package_name); set("app.name", a.name); set("app.app_id", a.app_id);
@@ -90,6 +95,7 @@ function fillForm(o) {
   for (const k of ["contains_ads", "sign_in_required", "has_financial_features",
                    "has_health_features", "is_government_app", "collects_user_data",
                    "rate_content_all_no"]) chk("app_content." + k, ac[k]);
+  set("app_content.uses_advertising_id", ac.uses_advertising_id == null ? "" : String(ac.uses_advertising_id));
   const bands = ac.target_age_bands || ["13_15", "16_17", "18_PLUS"];
   $$("[data-band]").forEach((c2) => (c2.checked = bands.includes(c2.dataset.band)));
   set("data_safety.csv_path", (o.data_safety || {}).csv_path);

@@ -211,15 +211,33 @@ def test_a_non_utf8_file_is_a_finding(raw, tmp_path):
 # ------------------------------------------------- the Data safety gap (warn, never block)
 
 def test_the_default_data_safety_is_no_and_never_warns(raw, capsys):
-    """Data safety defaults to answering the form 'No' (sent by the app stage), so the
-    ordinary input — even one carrying `collected` notes, like the relay example —
-    has nothing left unset and nothing to warn about."""
+    """Data safety defaults to answering the form 'No' (sent by the app stage), so an
+    input that records no collected or shared data has nothing unset or to warn about."""
     from deploy.input_validator import data_safety_gap
 
-    assert raw["data_safety"]["collected"]                       # notes present; still no gap
-    inp = validate_input(raw, DeployConfig())
+    raw["app_content"] = {}
+    raw["data_safety"] = {"collected": [{"data_type": "Approximate location", "collected": False,
+                                         "shared": False, "purpose": ["App functionality"],
+                                         "optional": False}]}
+    inp = validate_input(raw, DeployConfig(), full_run=True)
     assert "LEFT UNSET" not in capsys.readouterr().err
     assert data_safety_gap(inp) is None
+
+
+def test_no_data_declaration_against_recorded_collection_is_blocked(raw):
+    """2026-09-24, com.kerf.cutlist: the input recorded crash logs as collected, and
+    the run declared 'collects and shares no user data' to Google anyway."""
+    raw["app_content"] = {}
+    raw["data_safety"] = {"collected": [{"data_type": "Crash logs", "collected": True,
+                                         "shared": False, "purpose": ["App functionality"],
+                                         "optional": True}]}
+    with pytest.raises(InputBlocked) as e:
+        validate_input(raw, DeployConfig(), full_run=True)
+    f = next(f for f in e.value.findings if f.code == "data_safety.contradicts_collected")
+    assert f.field == "app_content.collects_user_data" and "'Crash logs'" in f.message
+    validate_input(raw, DeployConfig())                  # a listing-only run sends no declaration
+    raw["app_content"] = {"collects_user_data": True}
+    validate_input(raw, DeployConfig(), full_run=True)   # opted in: left for the console, not blocked
 
 
 def test_opting_into_collected_data_without_a_csv_warns_up_front_but_never_blocks(raw, capsys):

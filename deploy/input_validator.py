@@ -178,6 +178,19 @@ def _value_findings(raw: dict, cfg: DeployConfig, skip: set[str],
                                     f"must start with https:// (or http://), got {url!r}"))
     ds = sect("data_safety")
     csv_path, answers = ds.get("csv_path"), ds.get("answers")
+    # The app stage answers Data safety "No data collected or shared" unless
+    # collects_user_data is true. data_safety.collected is the input's own record of
+    # what the app does; a "No" against it is a false declaration to Google.
+    held = [f.get("data_type", "?") for f in (ds.get("collected") or [])
+            if isinstance(f, dict) and (f.get("collected") or f.get("shared"))]
+    if (full_run and held and not sect("app_content").get("collects_user_data")
+            and not (isinstance(csv_path, str) and csv_path) and ok("app_content.collects_user_data")):
+        findings.append(Finding("app_content.collects_user_data", "data_safety.contradicts_collected",
+                                f"is false, so the run would declare in Data safety that the app "
+                                f"collects and shares no user data, but data_safety.collected "
+                                f"records {', '.join(map(repr, held))} as collected or shared. Set "
+                                f"it to true (Data safety is then filled from data_safety.csv_path, "
+                                f"or left for you in the console), or correct data_safety.collected"))
     if isinstance(csv_path, str) and csv_path:
         if ok("data_safety.csv_path") and ok("data_safety.answers"):
             findings += data_safety_findings(csv_path, answers if isinstance(answers, dict) else None)
