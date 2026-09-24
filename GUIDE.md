@@ -641,10 +641,13 @@ play-pipeline update
 The same two commands on macOS, Linux and Windows. Close every dashboard window
 first on Windows (Ctrl+C in it); a dashboard keeps `play-pipeline.exe` running.
 
-**Windows, installed version 0.0.2 or older:** use `py -m play_pipeline update` for
-the update that brings you past 0.0.2. `update` runs the code already installed, and
-up to 0.0.2 that code ran pip from inside the running `play-pipeline.exe`. That
-failed with `[WinError 32]` and left the package removed (next section but one).
+**Windows, installed version 0.0.3 or older:** use `py -m play_pipeline update`, with
+every dashboard closed, for the update that brings you to 0.0.4 or later. `update`
+runs the code already installed, and up to 0.0.3 that code ran pip from inside the
+running `play-pipeline.exe`. That failed with `[WinError 32]` and left the package
+removed (next section but one). 0.0.3 had the hand-off, but it never triggered on
+real Windows (it looked for `.exe` in `sys.argv[0]`, which pip's launcher strips).
+0.0.4 is verified on a Windows runner by `.github/workflows/tests.yml`.
 
 What Windows needs, and what `update` does about it: there `play-pipeline` is
 `play-pipeline.exe`, a launcher that stays running until the command ends. The
@@ -685,7 +688,7 @@ old one did not, the dashboard opens on its setup screen and asks for it.
 Symptom: `play-pipeline` fails with `ModuleNotFoundError: No module named
 'play_pipeline'` after an update failed with `[WinError 32] The process cannot
 access the file because it is being used by another process: '…\Scripts\play-pipeline.exe'`.
-That was `play-pipeline update` run on Windows with version 0.0.2 or older, which
+That was `play-pipeline update` run on Windows with version 0.0.3 or older, which
 ran pip from inside the running `.exe`. pip removes the old version in path order,
 `Lib\site-packages` before `Scripts`. It had already removed the package when it
 reached the locked `.exe`, and pip does not undo a removal that fails part-way.
@@ -868,7 +871,7 @@ call 4 answers `403`, so the run ends with exit 3 — expected.
 | Message / symptom | Cause | Fix |
 |---|---|---|
 | `update failed (pip exit N); pip's ERROR line above says why.` | pip failed; its `ERROR:` line names the cause | §7 |
-| `ERROR: … [WinError 32] … play-pipeline.exe`, then `No module named 'play_pipeline'` | Windows: `play-pipeline update` from version 0.0.2 or older | §7 "Repair an install an update left half-removed" |
+| `ERROR: … [WinError 32] … play-pipeline.exe`, then `No module named 'play_pipeline'` | Windows: `play-pipeline update` from version 0.0.3 or older | §7 "Repair an install an update left half-removed" |
 | `AUTH: Google refused <service account> on <package>` … `The caller does not have permission` (exit 3), often right after the app was created | The service account can open the app (account-level "View app information" covers new apps) but lacks the app permission a staged step needs. Permissions granted for chosen apps do not reach an app created later | Play Console of the account that owns the app -> Users and permissions -> the service account -> App permissions: add the app with the permissions the message lists (listing: "Manage store presence"; release: "Release apps to testing tracks" / "Release to production, exclude devices, and use Play App Signing"), or grant them for all apps. Then run again; nothing was committed |
 | `This is an editable install of the checkout at …` (exit 2, from `update`) | the dev machine | `git pull` in the checkout (§7) |
 | `Same version as before: …` (from `update`) | no newer release on `main`, or a cached pip build | §7: the `--force-reinstall --no-cache-dir` command |

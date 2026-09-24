@@ -167,7 +167,7 @@ keeps the old code. Stop it (step 2) and start `play-pipeline` again.
 On Windows, close every dashboard window before updating. There `update` hands pip
 to `python.exe` and returns at once, because Windows cannot replace the running
 `play-pipeline.exe`. The update is done when `was play-pipeline …, now …` appears
-below the prompt. A Windows machine still on 0.0.2 or older updates once with
+below the prompt. A Windows machine still on 0.0.3 or older updates once with
 `py -m play_pipeline update` instead ([GUIDE.md §7](GUIDE.md)).
 
 | `update` prints | Do |
