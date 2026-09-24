@@ -128,7 +128,11 @@ def no_leftovers(cmd: Path) -> None:
     running .exe into a temp folder it could not clean (~cripts for --user)."""
     if not WIN:
         return
-    version_of(cmd)                                    # a start: deletes .old files no process runs
+    # A start of THIS commit's code deletes .old files no process runs. The install is
+    # main's version after `update`, which may predate that cleanup, so the start
+    # runs the checkout's code against the installed package's files.
+    rc, _ = sh([PY, "-m", "play_pipeline", "--version"], env={**os.environ, "PYTHONPATH": str(CHECKOUT)})
+    assert rc == 0, "a start from the checkout failed"
     left = sorted(p.name for p in cmd.parent.glob(cmd.name + ".*.old"))
     assert left == [], f"left next to {cmd.name}: {left}"
     tilde = sorted(p.name for p in cmd.parent.parent.glob("~*"))
