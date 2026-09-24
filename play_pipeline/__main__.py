@@ -18,6 +18,7 @@ import json
 import os
 import subprocess
 import sys
+import time
 
 from . import __version__, settings, setup_wizard
 
@@ -26,6 +27,8 @@ from . import __version__, settings, setup_wizard
 # machine that can `git clone` it can install or update.
 _REPO = "git+https://github.com/krish-dabhi45/Play-store-console-deployment-flow.git"
 _DIST = "play-pipeline"
+_ON_WINDOWS = os.name == "nt"
+_HANDOFF_WAIT = 30.0     # seconds the handed-off update waits for play-pipeline.exe to exit
 
 
 def _install_kind() -> tuple[str, str]:
@@ -74,6 +77,73 @@ def _script_dir() -> str | None:
     return None
 
 
+def _launcher_exe() -> str | None:
+    """Windows: the play-pipeline.exe pip wrote, from the install's RECORD."""
+    from importlib.metadata import distributions
+    for f in (f for d in distributions(name=_DIST) for f in (d.files or [])):
+        if f.name.lower() == _DIST + ".exe":
+            return os.path.abspath(f.locate())
+    return None
+
+
+def _in_use(path: str) -> bool:
+    """True while a process runs the .exe. Windows then refuses to open it for
+    writing with a sharing violation (WinError 32), the same error pip's uninstall
+    hit. Other failures (no write permission: WinError 5) are not "in use" and are
+    left for pip to report. Opened and closed without writing: nothing changes."""
+    try:
+        with open(path, "r+b"):
+            return False
+    except OSError as e:
+        return getattr(e, "winerror", None) == 32
+
+
+def _quoted(path: str) -> str:
+    return f'"{path}"' if " " in path else path
+
+
+def _hand_off_update(force: bool) -> int:
+    """`play-pipeline update` typed on Windows: play-pipeline.exe is running this
+    very command, and pip must remove it, which Windows refuses (WinError 32). pip
+    removes the old version file by file, site-packages first (sorted paths: Lib
+    before Scripts), and its rollback does not cover the removal step, so the
+    failure left the package deleted and the .exe behind.
+
+    So pip runs in a separate python.exe, started now, that waits until
+    play-pipeline.exe has exited. It is not ended with it: the launcher puts only
+    its direct child in its kill-on-close job, with JOB_OBJECT_LIMIT_SILENT_BREAKAWAY_OK,
+    so processes that child starts are outside the job (distlib PC/launcher.c,
+    run_child)."""
+    cmd = [sys.executable, "-m", "play_pipeline", "update", "--handed-off"] + (["--force"] if force else [])
+    child = subprocess.Popen(cmd)
+    print(f"Windows cannot replace play-pipeline.exe while it runs this command, so the update "
+          f"continues in {sys.executable} (pid {child.pid}) as soon as this command exits. Its "
+          "output follows below, after your prompt returns; the update is done at the line "
+          "`was play-pipeline …, now …`.", flush=True)
+    return 0
+
+
+def _wait_until_free(exe: str, timeout: float) -> bool:
+    deadline = time.monotonic() + timeout
+    while _in_use(exe):
+        if time.monotonic() >= deadline:
+            return False
+        time.sleep(0.2)
+    return True
+
+
+def _windows_lock_refusal(exe: str | None, handed_off: bool) -> str | None:
+    """Why pip must not start, or None: another process (a dashboard started with
+    `play-pipeline`) is running play-pipeline.exe. Checked before pip touches
+    anything, so a refusal changes nothing."""
+    if not exe or _wait_until_free(exe, _HANDOFF_WAIT if handed_off else 0):
+        return None
+    after = f" {_HANDOFF_WAIT:.0f}s after `play-pipeline update` exited" if handed_off else ""
+    return (f"Nothing was changed. {exe} is still in use{after}, by another process — usually a "
+            "dashboard started with `play-pipeline`. Windows cannot replace a running .exe. Stop "
+            "the dashboard (Ctrl+C in its window), then run `play-pipeline update` again.")
+
+
 def _path_hint(folder: str) -> str:
     if os.name == "nt":
         fix = ("  [Environment]::SetEnvironmentVariable('Path', "
@@ -87,7 +157,7 @@ def _path_hint(folder: str) -> str:
             f"then open a new terminal. Until then, run `{fallback}` instead.")
 
 
-def update(force: bool) -> int:
+def update(force: bool, handed_off: bool = False) -> int:
     kind, where = _install_kind()
     if kind == "source":
         print("play-pipeline is not pip-installed in this Python — this is a source checkout. "
@@ -98,12 +168,28 @@ def update(force: bool) -> int:
               "with a snapshot of GitHub main, and edits in that checkout would silently stop "
               "taking effect. Update the checkout with git instead, or pass --force.", file=sys.stderr)
         return 2
+    if _ON_WINDOWS:
+        exe = _launcher_exe()
+        if not handed_off and exe and \
+                os.path.normcase(os.path.abspath(sys.argv[0])) == os.path.normcase(exe):
+            return _hand_off_update(force)
+        refusal = _windows_lock_refusal(exe, handed_off)
+        if refusal:
+            print(refusal, file=sys.stderr)
+            return 2
     cmd = [sys.executable, "-m", "pip", "install", "--upgrade", _REPO]
     print("$ " + " ".join(cmd), flush=True)
     rc = subprocess.call(cmd)
     if rc:
-        print(f"update failed (pip exit {rc}). The repo is private: this machine must be able to "
-              f"`git clone {_REPO.removeprefix('git+')}`.", file=sys.stderr)
+        print(f"update failed (pip exit {rc}); pip's ERROR line above says why. If pip could not "
+              f"clone the repo, this machine needs GitHub access: `git ls-remote "
+              f"{_REPO.removeprefix('git+')} HEAD` must print a commit hash.", file=sys.stderr)
+        # pip does not roll back a removal that fails part-way: check the package survived.
+        if subprocess.run([sys.executable, "-c", "import play_pipeline"],
+                          capture_output=True).returncode:
+            print("The failed pip run removed the installed package. Reinstall it:\n"
+                  f"  {_quoted(sys.executable)} -m pip install --force-reinstall --no-deps \"{_REPO}\"",
+                  file=sys.stderr)
         return rc
     new = subprocess.run([sys.executable, "-m", "play_pipeline", "--version"],
                          capture_output=True, text=True).stdout.strip()
@@ -131,6 +217,7 @@ def main(argv: list[str] | None = None) -> int:
     sub.add_parser("setup", help="set the .env in the terminal instead of the dashboard")
     up = sub.add_parser("update", help="install the newest release from GitHub main")
     up.add_argument("--force", action="store_true", help="update even an editable (dev checkout) install")
+    up.add_argument("--handed-off", action="store_true", help=argparse.SUPPRESS)
 
     # stderr, before parse_args: `--version` exits inside it, and `update` reads the
     # version from stdout.
@@ -142,7 +229,7 @@ def main(argv: list[str] | None = None) -> int:
     if a.command == "setup":
         return setup_wizard.run()
     if a.command == "update":
-        return update(a.force)
+        return update(a.force, a.handed_off)
 
     # The dashboard asks for the required settings (its setup screen opens on load
     # until they are saved); the terminal only says what is missing and where.

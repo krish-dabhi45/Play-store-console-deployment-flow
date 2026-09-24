@@ -194,6 +194,12 @@ play-pipeline update
 play-pipeline --version
 ```
 
+On Windows, close every dashboard window first. There `update` hands pip to
+`python.exe` and returns at once. The update is done when `was play-pipeline …, now …`
+appears below the prompt (GUIDE.md §7). A Windows machine still on 0.0.2 or older
+updates once with `py -m play_pipeline update` instead: its installed `update`
+predates the handoff.
+
 `update` prints `was play-pipeline <old>, now play-pipeline <new>`. If both are the
 same, either `main` has no newer release or pip reused a cached build:
 

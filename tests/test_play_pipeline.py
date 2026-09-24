@@ -226,3 +226,136 @@ def test_key_upload_endpoint(dashboard):
     status, snap = call("GET", "/api/settings")
     assert "PLAY_SERVICE_ACCOUNT_JSON" not in [m["key"] for m in snap["setup_missing"]]
     assert call("POST", "/api/settings/service-account", {"json": "{}"})[1]["ok"] is False
+
+
+# --------------------------------------------------------------------- update on Windows
+
+@pytest.fixture
+def windows_install(tmp_path, monkeypatch):
+    """An installed copy on Windows with play-pipeline.exe at a known path; pip is a
+    recorder, so nothing is installed for real."""
+    exe = tmp_path / "Scripts" / "play-pipeline.exe"
+    exe.parent.mkdir()
+    exe.write_bytes(b"MZ")
+    monkeypatch.setattr(cli, "_ON_WINDOWS", True)
+    monkeypatch.setattr(cli, "_install_kind", lambda: ("installed", ""))
+    monkeypatch.setattr(cli, "_launcher_exe", lambda: str(exe))
+    pip_calls = []
+    monkeypatch.setattr(cli.subprocess, "call", lambda cmd: pip_calls.append(cmd) or 0)
+    monkeypatch.setattr(cli.subprocess, "run", lambda *a, **k: type("R", (), {"stdout": "play-pipeline 9.9.9", "returncode": 0})())
+    return exe, pip_calls
+
+
+def _sharing_violation():
+    e = PermissionError(13, "The process cannot access the file because it is being used by another process")
+    e.winerror = 32                      # what Windows sets; OSError.winerror exists only there
+    return e
+
+
+def _locked(monkeypatch, exe, times=None):
+    """What Windows does while a process runs the .exe: opening it for writing fails
+    with WinError 32. `times`: stays locked for that many checks (the launcher
+    exiting), else for good (a dashboard still running)."""
+    real_open, left = open, [times]
+
+    def fake_open(path, *a, **k):
+        if str(path) == str(exe) and a and "+" in a[0] and (left[0] is None or left[0] > 0):
+            if left[0] is not None:
+                left[0] -= 1
+            raise _sharing_violation()
+        return real_open(path, *a, **k)
+    monkeypatch.setattr("builtins.open", fake_open)
+
+
+def test_update_typed_as_play_pipeline_hands_pip_to_python_and_returns(windows_install, monkeypatch, capsys):
+    """2026-09-24: pip removed site-packages, then hit WinError 32 on the running
+    play-pipeline.exe, leaving `No module named 'play_pipeline'`. Now the exe never
+    runs pip: it starts python.exe to do it and exits, releasing the file."""
+    exe, pip_calls = windows_install
+    _locked(monkeypatch, exe)
+    monkeypatch.setattr(cli.sys, "argv", [str(exe), "update"])
+    started = []
+    monkeypatch.setattr(cli.subprocess, "Popen", lambda cmd: started.append(cmd) or type("P", (), {"pid": 4242})())
+    assert cli.update(force=False) == 0
+    assert pip_calls == []
+    assert started == [[cli.sys.executable, "-m", "play_pipeline", "update", "--handed-off"]]
+    assert "pid 4242" in capsys.readouterr().out
+
+
+def test_force_is_passed_to_the_handed_off_update(windows_install, monkeypatch):
+    exe, _ = windows_install
+    monkeypatch.setattr(cli.sys, "argv", [str(exe), "update", "--force"])
+    started = []
+    monkeypatch.setattr(cli.subprocess, "Popen", lambda cmd: started.append(cmd) or type("P", (), {"pid": 1})())
+    cli.update(force=True)
+    assert started[0][-2:] == ["--handed-off", "--force"]
+
+
+def test_handed_off_update_waits_for_the_exe_to_be_released_then_runs_pip(windows_install, monkeypatch):
+    exe, pip_calls = windows_install
+    _locked(monkeypatch, exe, times=3)                       # the launcher takes a moment to exit
+    monkeypatch.setattr(cli.sys, "argv", ["-m", "update", "--handed-off"])
+    monkeypatch.setattr(cli.time, "sleep", lambda s: None)
+    assert cli.update(force=False, handed_off=True) == 0
+    assert pip_calls == [[cli.sys.executable, "-m", "pip", "install", "--upgrade", cli._REPO]]
+
+
+def test_handed_off_update_changes_nothing_while_a_dashboard_keeps_the_exe(windows_install, monkeypatch, capsys):
+    exe, pip_calls = windows_install
+    _locked(monkeypatch, exe)
+    monkeypatch.setattr(cli.sys, "argv", ["-m", "update", "--handed-off"])
+    monkeypatch.setattr(cli, "_HANDOFF_WAIT", 0.3)
+    assert cli.update(force=False, handed_off=True) == 2 and pip_calls == []
+    err = capsys.readouterr().err
+    assert "Nothing was changed" in err and "dashboard" in err
+
+
+def test_update_via_python_refuses_while_a_dashboard_holds_the_exe(windows_install, monkeypatch, capsys):
+    exe, pip_calls = windows_install
+    _locked(monkeypatch, exe)
+    monkeypatch.setattr(cli.sys, "argv", ["-m", "update"])          # py -m play_pipeline update
+    assert cli.update(force=False) == 2 and pip_calls == []
+    assert "still in use, by another process" in capsys.readouterr().err
+
+
+def test_update_through_python_with_the_exe_free_runs_pip(windows_install, monkeypatch):
+    exe, pip_calls = windows_install
+    monkeypatch.setattr(cli.sys, "argv", ["-m", "update"])
+    assert cli.update(force=False) == 0
+    assert pip_calls == [[cli.sys.executable, "-m", "pip", "install", "--upgrade", cli._REPO]]
+
+
+def test_hidden_handed_off_flag_reaches_update(monkeypatch):
+    seen = []
+    monkeypatch.setattr(cli, "update", lambda force, handed_off: seen.append((force, handed_off)) or 0)
+    assert cli.main(["update", "--handed-off"]) == 0 and seen == [(False, True)]
+
+
+def test_in_use_only_for_a_sharing_violation(tmp_path, monkeypatch):
+    """No write permission (WinError 5) is not "in use": saying a dashboard holds
+    the file would be wrong, so it is left to pip to report."""
+    f = tmp_path / "play-pipeline.exe"
+    f.write_bytes(b"MZ")
+    denied = PermissionError(13, "Access is denied")
+    denied.winerror = 5
+    monkeypatch.setattr("builtins.open", lambda *a, **k: (_ for _ in ()).throw(denied))
+    assert cli._in_use(str(f)) is False
+    monkeypatch.setattr("builtins.open", lambda *a, **k: (_ for _ in ()).throw(_sharing_violation()))
+    assert cli._in_use(str(f)) is True
+
+
+def test_in_use_is_false_for_a_free_file_and_leaves_it_unchanged(tmp_path):
+    f = tmp_path / "play-pipeline.exe"
+    f.write_bytes(b"MZ-original")
+    assert cli._in_use(str(f)) is False and f.read_bytes() == b"MZ-original"
+
+
+def test_a_failed_pip_run_names_its_own_error_and_checks_the_install(monkeypatch, capsys):
+    monkeypatch.setattr(cli, "_ON_WINDOWS", False)
+    monkeypatch.setattr(cli, "_install_kind", lambda: ("installed", ""))
+    monkeypatch.setattr(cli.subprocess, "call", lambda cmd: 1)
+    monkeypatch.setattr(cli.subprocess, "run", lambda *a, **k: type("R", (), {"returncode": 1})())  # import fails
+    assert cli.update(force=False) == 1
+    err = capsys.readouterr().err
+    assert "pip's ERROR line above" in err and "The repo is private" not in err
+    assert "removed the installed package" in err and "--force-reinstall --no-deps" in err

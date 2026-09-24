@@ -164,11 +164,19 @@ play-pipeline update
 `output/` and `deploy_runs.db` are not touched. A dashboard that is already running
 keeps the old code. Stop it (step 2) and start `play-pipeline` again.
 
+On Windows, close every dashboard window before updating. There `update` hands pip
+to `python.exe` and returns at once, because Windows cannot replace the running
+`play-pipeline.exe`. The update is done when `was play-pipeline …, now …` appears
+below the prompt. A Windows machine still on 0.0.2 or older updates once with
+`py -m play_pipeline update` instead ([GUIDE.md §7](GUIDE.md)).
+
 | `update` prints | Do |
 |---|---|
 | `was play-pipeline A, now play-pipeline B` | restart the dashboard |
 | `Same version as before: …` | nothing new on `main`, or pip reused a cached build. Force a fresh build with the command below |
-| `update failed (pip exit N). The repo is private: …` | this machine cannot clone the repo. The `git ls-remote` command in step 1 must print a hash |
+| `update failed (pip exit N); pip's ERROR line above says why.` | read pip's `ERROR:` line. If it is about cloning, the `git ls-remote` command in step 1 must print a hash |
+| `The failed pip run removed the installed package. Reinstall it:` | run the command it prints |
+| `Nothing was changed. …play-pipeline.exe is still in use …` (Windows) | Ctrl+C in the dashboard window, then `play-pipeline update` again |
 | `This is an editable install of the checkout at …` | a dev checkout (`pip install -e .`). Run `git pull` in it |
 
 | To | macOS | Windows |

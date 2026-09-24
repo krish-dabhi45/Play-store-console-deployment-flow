@@ -637,6 +637,22 @@ play-pipeline --version
 play-pipeline update
 ```
 
+The same two commands on macOS, Linux and Windows. Close every dashboard window
+first on Windows (Ctrl+C in it); a dashboard keeps `play-pipeline.exe` running.
+
+**Windows, installed version 0.0.2 or older:** use `py -m play_pipeline update` for
+the update that brings you past 0.0.2. `update` runs the code already installed, and
+up to 0.0.2 that code ran pip from inside the running `play-pipeline.exe`. That
+failed with `[WinError 32]` and left the package removed (next section but one).
+
+What Windows needs, and what `update` does about it: there `play-pipeline` is
+`play-pipeline.exe`, a launcher that stays running until the command ends. The
+update must remove that file, and Windows cannot remove a running `.exe`. So on
+Windows `play-pipeline update` starts `python.exe -m play_pipeline update` and exits.
+That process waits until `play-pipeline.exe` is released (up to 30 s), then runs
+pip. Its output appears after your prompt returns. The update is done at the line
+`was play-pipeline …, now …`.
+
 `update` runs `<that Python> -m pip install --upgrade
 git+https://github.com/krish-dabhi45/Play-store-console-deployment-flow.git` —
 no `@ref`, so pip takes GitHub's default branch, `main` — then prints the old and
@@ -646,7 +662,10 @@ new version:
 |---|---|---|
 | `was play-pipeline A, now play-pipeline B` | installed B | restart the dashboard (below) |
 | `… Same version as before: main has no newer release, or pip reused a cached build` | nothing new on `main`, or pip kept its build | force a fresh build: `python3 -m pip install --force-reinstall --no-cache-dir "git+https://github.com/krish-dabhi45/Play-store-console-deployment-flow.git@main"` |
-| `update failed (pip exit N). The repo is private: …` (exit N) | this machine cannot clone the repo | this must print a commit hash: `git ls-remote https://github.com/krish-dabhi45/Play-store-console-deployment-flow.git HEAD` — if not, give the machine GitHub access |
+| `Windows cannot replace play-pipeline.exe while it runs this command, so the update continues in … (pid N) …` | Windows: the update was handed to python.exe | wait for its `was play-pipeline …, now …` line below your prompt |
+| `Nothing was changed. …play-pipeline.exe is still in use …, by another process …` (exit 2) | Windows: a dashboard started with `play-pipeline` still runs | Ctrl+C in the dashboard window, then `play-pipeline update` again |
+| `update failed (pip exit N); pip's ERROR line above says why.` (exit N) | pip failed; its own `ERROR:` line names the cause | if the ERROR is about cloning: `git ls-remote https://github.com/krish-dabhi45/Play-store-console-deployment-flow.git HEAD` must print a commit hash — else give the machine GitHub access |
+| … `The failed pip run removed the installed package. Reinstall it:` | pip does not roll back a removal that fails part-way | run the reinstall command it prints (next section) |
 | `This is an editable install of the checkout at …` (exit 2) | the dev machine (`pip install -e .`) | update that checkout with `git pull` (below) |
 | `play-pipeline is not pip-installed in this Python — this is a source checkout` (exit 2) | running from a checkout without installing | `git pull` in the checkout |
 
@@ -659,6 +678,28 @@ play-pipeline
 
 Start it again from the workspace folder. If the new release needs a setting the
 old one did not, the dashboard opens on its setup screen and asks for it.
+
+### Repair an install an update left half-removed
+
+Symptom: `play-pipeline` fails with `ModuleNotFoundError: No module named
+'play_pipeline'` after an update failed with `[WinError 32] The process cannot
+access the file because it is being used by another process: '…\Scripts\play-pipeline.exe'`.
+That was `play-pipeline update` run on Windows with version 0.0.2 or older, which
+ran pip from inside the running `.exe`. pip removes the old version in path order,
+`Lib\site-packages` before `Scripts`. It had already removed the package when it
+reached the locked `.exe`, and pip does not undo a removal that fails part-way.
+
+Close every dashboard window, then reinstall only this package (its dependencies
+are still installed), with the Python the failed run named on its `$` line:
+
+```powershell
+C:\Users\<you>\AppData\Local\Python\pythoncore-3.14-64\python.exe -m pip install --force-reinstall --no-deps "git+https://github.com/krish-dabhi45/Play-store-console-deployment-flow.git"
+py -m play_pipeline --version
+```
+
+If pip then prints `WARNING: Ignoring invalid distribution ~…`, those are the
+half-moved folders the failed run left in that Python's `Lib\site-packages`
+(names starting with `~`); deleting them removes the warning.
 
 ### Install one particular version
 
@@ -825,7 +866,8 @@ call 4 answers `403`, so the run ends with exit 3 — expected.
 
 | Message / symptom | Cause | Fix |
 |---|---|---|
-| `update failed (pip exit N). The repo is private: …` | this machine cannot `git clone` the repo | §7: `git ls-remote …` must print a hash |
+| `update failed (pip exit N); pip's ERROR line above says why.` | pip failed; its `ERROR:` line names the cause | §7 |
+| `ERROR: … [WinError 32] … play-pipeline.exe`, then `No module named 'play_pipeline'` | Windows: `play-pipeline update` from version 0.0.2 or older | §7 "Repair an install an update left half-removed" |
 | `This is an editable install of the checkout at …` (exit 2, from `update`) | the dev machine | `git pull` in the checkout (§7) |
 | `Same version as before: …` (from `update`) | no newer release on `main`, or a cached pip build | §7: the `--force-reinstall --no-cache-dir` command |
 | `port 8770 is already in use (another dashboard?)` | a dashboard is already running | stop it: `kill $(lsof -ti tcp:8770)`, or `play-pipeline --port 8771` |
