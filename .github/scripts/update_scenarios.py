@@ -122,17 +122,21 @@ def version_of(cmd: Path) -> str:
     return m.group(1)
 
 
-def expect_upgraded(out: str, rc: int, cmd: Path, *, handed_off: bool, py=PY) -> None:
+def expect_upgraded(out: str, rc: int, cmd: Path, *, handed_off: bool, py=PY, old="0.0.0") -> None:
     assert "WinError 32" not in out, "pip hit the locked play-pipeline.exe"
     if handed_off:
         assert re.search(r"continues in .+ \(pid \d+\)", out), "no hand-off to python.exe"
     else:
         assert "continues in" not in out, "handed off where it should run pip itself"
     assert rc == 0, f"exit {rc}"
-    assert f"was play-pipeline 0.0.0, now play-pipeline {MAIN}" in out, "no 'was 0.0.0, now <main>' line"
+    assert f"was play-pipeline {old}, now play-pipeline {MAIN}" in out, f"no 'was {old}, now {MAIN}' line"
     have = installed(py)
     assert [v for v, _ in have] == [MAIN], f"installed afterwards: {have} (want exactly one {MAIN})"
     assert version_of(cmd) == MAIN, f"{cmd} does not report {MAIN}"
+
+
+class Skip(Exception):
+    """The scenario does not apply to this run; says why."""
 
 
 def scenario(name):
@@ -142,6 +146,9 @@ def scenario(name):
             try:
                 fn()
                 RESULTS.append((name, "PASS"))
+            except Skip as e:
+                print(f"SKIP: {e}", flush=True)
+                RESULTS.append((name, f"SKIP: {e}"))
             except Exception as e:                     # noqa: BLE001
                 traceback.print_exc()
                 RESULTS.append((name, f"FAIL: {e}"))
@@ -305,15 +312,37 @@ def user_install():
         f"the update moved the install out of the user site: {have}"
 
 
+def previous_release() -> str | None:
+    """The newest release tag older than main's version, or None."""
+    rc, out = sh(["git", "-C", CHECKOUT, "ls-remote", "--tags", "origin", "v*"], check=True)
+    key = lambda v: tuple(int(x) for x in v.split("."))
+    older = [v for v in re.findall(r"refs/tags/v(\d+\.\d+\.\d+)$", out, re.M) if key(v) < key(MAIN)]
+    return max(older, key=key) if older else None
+
+
+@scenario("the previous release, installed from its tag, updates itself to main")
+def previous_release_updates():
+    prev = previous_release()
+    if prev is None:
+        raise Skip(f"no release tag older than main's {MAIN} (main is not released as a new version yet)")
+    clean()
+    pip("install", f"git+https://github.com/krish-dabhi45/Play-store-console-deployment-flow.git@v{prev}", check=True)
+    assert [v for v, _ in installed()] == [prev], f"installed {installed()}, want {prev}"
+    ws, files = workspace()
+    rc, out = sh([script(), "update"], cwd=ws)
+    expect_upgraded(out, rc, script(), handed_off=WIN, old=prev)
+    untouched(ws, files)
+
+
 if __name__ == "__main__":
     MAIN = main_version()
     OLD = build_wheel("0.0.0")
     print(f"\nmain carries {MAIN}; the updater under test is this commit, installed as 0.0.0 ({OLD.name})")
     for s in (typed_upgrade, same_version, via_python, from_checkout_folder, dashboard_running,
-              pip_failure, editable, source_checkout, venv, user_install):
+              pip_failure, editable, source_checkout, venv, user_install, previous_release_updates):
         s()
     clean()
     print(f"\n{'=' * 78}\nRESULTS ({'Windows' if WIN else sys.platform}, Python {sys.version.split()[0]})")
     for name, res in RESULTS:
         print(f"  {res.split(':')[0]:4}  {name}{'' if res == 'PASS' else '  -> ' + res[6:]}")
-    sys.exit(0 if all(r == "PASS" for _, r in RESULTS) else 1)
+    sys.exit(0 if all(r == "PASS" or r.startswith("SKIP") for _, r in RESULTS) else 1)

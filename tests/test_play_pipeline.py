@@ -443,3 +443,17 @@ def test_in_user_site_reads_where_the_running_install_lives(monkeypatch, tmp_pat
     monkeypatch.setattr(site, "ENABLE_USER_SITE", False)              # a venv
     monkeypatch.setattr(site, "getusersitepackages", lambda: str(user))
     assert cli._in_user_site() is False
+
+
+def test_the_reinstall_line_after_a_failed_run_keeps_a_user_install_in_the_user_site(monkeypatch, capsys):
+    """Asked before pip runs: after the failed run removed the package, nothing is left
+    to ask, and a reinstall without --user would land outside the user site."""
+    asked = []
+    monkeypatch.setattr(cli, "_ON_WINDOWS", False)
+    monkeypatch.setattr(cli, "_install_kind", lambda: ("installed", ""))
+    monkeypatch.setattr(cli, "_in_user_site", lambda: asked.append(1) or True)
+    monkeypatch.setattr(cli.subprocess, "call", lambda cmd: 1)
+    monkeypatch.setattr(cli.subprocess, "run", lambda *a, **k: type("R", (), {"returncode": 1})())
+    assert cli.update(force=False) == 1
+    assert asked == [1]
+    assert f'--force-reinstall --no-deps --user "{cli._REPO}"' in capsys.readouterr().err

@@ -167,8 +167,11 @@ keeps the old code. Stop it (step 2) and start `play-pipeline` again.
 On Windows, close every dashboard window before updating. There `update` hands pip
 to `python.exe` and returns at once, because Windows cannot replace the running
 `play-pipeline.exe`. The update is done when `was play-pipeline …, now …` appears
-below the prompt. A Windows machine still on 0.0.3 or older updates once with
-`py -m play_pipeline update` instead ([GUIDE.md §7](GUIDE.md)).
+below the prompt. The command's exit code there is 0 even if that update fails, so
+read the output (a script uses `py -m play_pipeline update`, which returns pip's
+result). A Windows machine still on 0.0.3 or older updates once with
+`py -m play_pipeline update` instead ([GUIDE.md §7](GUIDE.md)). A `--user` install
+is updated with `--user` and stays where it is.
 
 | `update` prints | Do |
 |---|---|

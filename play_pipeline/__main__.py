@@ -229,8 +229,10 @@ def update(force: bool, handed_off: bool = False) -> int:
         if refusal:
             print(refusal, file=sys.stderr)
             return 2
-    cmd = [sys.executable, "-m", "pip", "install", "--upgrade",
-           *(["--user"] if _in_user_site() else []), _REPO]
+    # Decided before pip runs: after a failed run removed the package there is no
+    # install left to ask, and the reinstall line below must go to the same place.
+    user = ["--user"] if _in_user_site() else []
+    cmd = [sys.executable, "-m", "pip", "install", "--upgrade", *user, _REPO]
     print("$ " + " ".join(cmd), flush=True)
     rc = subprocess.call(cmd)
     if rc:
@@ -241,7 +243,8 @@ def update(force: bool, handed_off: bool = False) -> int:
         if subprocess.run([sys.executable, "-c", "import play_pipeline"],
                           capture_output=True).returncode:
             print("The failed pip run removed the installed package. Reinstall it:\n"
-                  f"  {_quoted(sys.executable)} -m pip install --force-reinstall --no-deps \"{_REPO}\"",
+                  f"  {_quoted(sys.executable)} -m pip install --force-reinstall --no-deps "
+                  f"{''.join(u + ' ' for u in user)}\"{_REPO}\"",
                   file=sys.stderr)
         return rc
     new = subprocess.run([sys.executable, "-m", "play_pipeline", "--version"],

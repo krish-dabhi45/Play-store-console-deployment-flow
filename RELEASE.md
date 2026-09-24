@@ -18,7 +18,7 @@ Facts this document depends on, verified 2026-09-23:
 | Work branch | `dev` | `git branch` |
 | Repo visibility | private | anonymous `curl -sI` of the repo page returns 404 |
 | Dashboard default port | `8770` (or `PLAY_DASHBOARD_PORT`) | `--port` default, `play_pipeline/__main__.py:91` |
-| Version live on `main` | `0.1.1` | `git show origin/main:play_pipeline/__init__.py` |
+| Version live on `main` | `0.0.5` (2026-09-24) | `git show origin/main:play_pipeline/__init__.py` |
 
 Every command below runs from the repo root.
 
@@ -141,6 +141,20 @@ git log --oneline HEAD..origin/main
 
 Never force-push `main`: machines that already installed a release would never see
 the correction.
+
+Then push the branch alone and let CI test the exact commit you will release, on
+real Windows and macOS machines:
+
+```bash
+git push origin dev
+```
+
+Both workflows must pass on that commit (GitHub -> Actions, or the commit's check
+mark): `tests` (the suite on windows-latest and macos-latest, Python 3.10 and 3.14)
+and `update` (`.github/scripts/update_scenarios.py`: every way `play-pipeline
+update` is run, against GitHub `main`). A failure there is fixed and pushed again
+before `main` moves. After the release, the `update` run on `main` also installs
+the previous release from its tag and updates it to the new one.
 
 ### 6. Move `main` — this is the moment it goes live
 
