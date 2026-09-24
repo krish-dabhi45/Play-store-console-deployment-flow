@@ -291,10 +291,13 @@ def test_update_typed_as_play_pipeline_hands_pip_to_python_and_returns(windows_i
                         lambda cmd, cwd: started.append((cmd, cwd)) or type("P", (), {"pid": 4242})())
     assert cli.update(force=False) == 0
     assert pip_calls == []
-    # started where the package is installed, so `-m` imports this install and never
-    # a play_pipeline checkout in the folder the user typed the command in
-    assert started == [([cli.sys.executable, "-m", "play_pipeline", "update", "--handed-off"],
-                        str(Path(cli.__file__).resolve().parents[1]))]
+    (cmd, cwd), = started
+    assert cmd == [cli.sys.executable, "-m", "play_pipeline", "update", "--handed-off"]
+    # a new empty folder: never the user's folder (a checkout there would run instead
+    # of this install), never the checkout of an editable install, never a
+    # site-packages pip may move whole (Windows refuses to move a process's cwd)
+    assert Path(cwd).is_dir() and not any(Path(cwd).iterdir())
+    assert Path(cwd).resolve() not in Path(cli.__file__).resolve().parents
     assert "pid 4242" in capsys.readouterr().out
 
 
