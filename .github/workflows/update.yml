@@ -1,0 +1,32 @@
+# `play-pipeline update` on real machines, every way it is run: typed at the prompt,
+# through python -m, from a folder holding a checkout, while a dashboard runs, with
+# no GitHub access, editable, source checkout, venv and --user. The updater under
+# test is this commit (installed relabelled 0.0.0); it upgrades to GitHub `main`.
+# Each scenario prints PASS/FAIL with the reason: .github/scripts/update_scenarios.py
+name: update
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  update:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.14"
+      - name: Let pip clone this private repo, as `update` does on a user machine
+        run: git config --global url."https://x-access-token:${{ github.token }}@github.com/".insteadOf "https://github.com/"
+      - name: Every update scenario
+        run: python .github/scripts/update_scenarios.py "${{ github.workspace }}"
