@@ -44,7 +44,7 @@ jobs:
       - name: Install this commit (not editable, like a user machine)
         run: python -m pip install .
       - name: play-pipeline update, typed at the prompt
-        shell: pwsh
+        shell: pwsh                                # from the checkout: a play_pipeline folder is right here
         run: |
           $out = play-pipeline update 2>&1 | Out-String    # the pipe stays open until the handed-off pip ends
           Write-Output $out
@@ -53,6 +53,7 @@ jobs:
           Wait-Process -Id ([int]$Matches[1]) -Timeout 600 -ErrorAction SilentlyContinue
           if ($out -match 'WinError 32') { throw "pip hit the locked play-pipeline.exe" }
           if ($out -notmatch 'was play-pipeline \S+, now play-pipeline \S+') { throw "the handed-off update did not finish" }
+          Set-Location $env:RUNNER_TEMP                           # check the INSTALLED package, not the checkout
           python -c "import play_pipeline"
           if ($LASTEXITCODE -ne 0) { throw "the package is gone after update" }
           play-pipeline --version
@@ -61,6 +62,7 @@ jobs:
         shell: pwsh
         run: |
           python -m pip install --force-reinstall --no-deps .   # back to this commit's code
+          Set-Location $env:RUNNER_TEMP                           # a user's workspace, not the checkout
           $dash = Start-Process play-pipeline -ArgumentList '--no-browser', '--port', '8799' -PassThru
           Start-Sleep -Seconds 5
           $out = python -m play_pipeline update 2>&1 | Out-String

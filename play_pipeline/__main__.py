@@ -142,7 +142,12 @@ def _hand_off_update(force: bool) -> int:
     so processes that child starts are outside the job (distlib PC/launcher.c,
     run_child)."""
     cmd = [sys.executable, "-m", "play_pipeline", "update", "--handed-off"] + (["--force"] if force else [])
-    child = subprocess.Popen(cmd)
+    # `-m` puts the working directory first on sys.path: started from a folder that
+    # holds a play_pipeline checkout, the child would run THAT code and see a source
+    # checkout, not this install (seen on windows-latest, run 35983555339). Started
+    # in the folder this package is installed in, it imports exactly this install.
+    installed_in = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    child = subprocess.Popen(cmd, cwd=installed_in)
     print(f"Windows cannot replace play-pipeline.exe while it runs this command, so the update "
           f"continues in {sys.executable} (pid {child.pid}) as soon as this command exits. Its "
           "output follows below, after your prompt returns; the update is done at the line "

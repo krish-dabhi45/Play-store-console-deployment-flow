@@ -285,10 +285,14 @@ def test_update_typed_as_play_pipeline_hands_pip_to_python_and_returns(windows_i
     _locked(monkeypatch, exe)
     monkeypatch.setattr(cli.sys, "argv", [_argv0(exe), "update"])
     started = []
-    monkeypatch.setattr(cli.subprocess, "Popen", lambda cmd: started.append(cmd) or type("P", (), {"pid": 4242})())
+    monkeypatch.setattr(cli.subprocess, "Popen",
+                        lambda cmd, cwd: started.append((cmd, cwd)) or type("P", (), {"pid": 4242})())
     assert cli.update(force=False) == 0
     assert pip_calls == []
-    assert started == [[cli.sys.executable, "-m", "play_pipeline", "update", "--handed-off"]]
+    # started where the package is installed, so `-m` imports this install and never
+    # a play_pipeline checkout in the folder the user typed the command in
+    assert started == [([cli.sys.executable, "-m", "play_pipeline", "update", "--handed-off"],
+                        str(Path(cli.__file__).resolve().parents[1]))]
     assert "pid 4242" in capsys.readouterr().out
 
 
@@ -296,7 +300,7 @@ def test_force_is_passed_to_the_handed_off_update(windows_install, monkeypatch):
     exe, _ = windows_install
     monkeypatch.setattr(cli.sys, "argv", [_argv0(exe), "update", "--force"])
     started = []
-    monkeypatch.setattr(cli.subprocess, "Popen", lambda cmd: started.append(cmd) or type("P", (), {"pid": 1})())
+    monkeypatch.setattr(cli.subprocess, "Popen", lambda cmd, cwd: started.append(cmd) or type("P", (), {"pid": 1})())
     cli.update(force=True)
     assert started[0][-2:] == ["--handed-off", "--force"]
 
