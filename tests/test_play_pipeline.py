@@ -2,6 +2,7 @@
 version, update's refusals, the package manifest, and the request guard."""
 import http.client
 import json
+import os
 import re
 import socket
 import threading
@@ -457,3 +458,30 @@ def test_the_reinstall_line_after_a_failed_run_keeps_a_user_install_in_the_user_
     assert cli.update(force=False) == 1
     assert asked == [1]
     assert f'--force-reinstall --no-deps --user "{cli._REPO}"' in capsys.readouterr().err
+
+
+def test_the_after_checks_ask_the_install_not_a_checkout_in_the_users_folder(monkeypatch, tmp_path, capsys):
+    """macos-latest run 35991651633: run from a folder holding a play_pipeline
+    checkout, `-m play_pipeline --version` read the checkout (0.0.5) while pip had
+    installed 0.0.4. The version check and the survived-install check run from an
+    empty folder."""
+    (tmp_path / "play_pipeline").mkdir()
+    (tmp_path / "play_pipeline" / "__init__.py").write_text('__version__ = "9.9.9"')
+    monkeypatch.chdir(tmp_path)
+    seen = []
+
+    def run(cmd, cwd=None, **kw):
+        seen.append((cmd[1:], cwd, sorted(os.listdir(cwd)) if cwd else None))
+        return type("R", (), {"stdout": "play-pipeline 1.2.3", "returncode": 0})()
+    monkeypatch.setattr(cli, "_ON_WINDOWS", False)
+    monkeypatch.setattr(cli, "_install_kind", lambda: ("installed", ""))
+    monkeypatch.setattr(cli, "_in_user_site", lambda: False)
+    monkeypatch.setattr(cli.subprocess, "call", lambda cmd: 0)
+    monkeypatch.setattr(cli.subprocess, "run", run)
+    assert cli.update(force=False) == 0
+    assert seen == [(["-m", "play_pipeline", "--version"], seen[0][1], [])]
+    assert Path(seen[0][1]).resolve() != tmp_path.resolve()
+    monkeypatch.setattr(cli.subprocess, "call", lambda cmd: 1)             # the failed-run check too
+    seen.clear()
+    cli.update(force=False)
+    assert seen[0][0] == ["-c", "import play_pipeline"] and seen[0][2] == []

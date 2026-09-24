@@ -312,26 +312,40 @@ def user_install():
         f"the update moved the install out of the user site: {have}"
 
 
-def previous_release() -> str | None:
-    """The newest release tag older than main's version, or None."""
+def older_releases() -> list[str]:
+    """Every release tag older than main's version, oldest first."""
     rc, out = sh(["git", "-C", CHECKOUT, "ls-remote", "--tags", "origin", "v*"], check=True)
     key = lambda v: tuple(int(x) for x in v.split("."))
-    older = [v for v in re.findall(r"refs/tags/v(\d+\.\d+\.\d+)$", out, re.M) if key(v) < key(MAIN)]
-    return max(older, key=key) if older else None
+    tags = set(re.findall(r"refs/tags/v(\d+\.\d+\.\d+)$", out, re.M))
+    return sorted((v for v in tags if key(v) < key(MAIN)), key=key)
 
 
-@scenario("the previous release, installed from its tag, updates itself to main")
-def previous_release_updates():
-    prev = previous_release()
-    if prev is None:
-        raise Skip(f"no release tag older than main's {MAIN} (main is not released as a new version yet)")
-    clean()
-    pip("install", f"git+https://github.com/krish-dabhi45/Play-store-console-deployment-flow.git@v{prev}", check=True)
-    assert [v for v, _ in installed()] == [prev], f"installed {installed()}, want {prev}"
-    ws, files = workspace()
-    rc, out = sh([script(), "update"], cwd=ws)
-    expect_upgraded(out, rc, script(), handed_off=WIN, old=prev)
-    untouched(ws, files)
+@scenario("every older release, installed from its tag, updates to main the way the docs say")
+def older_releases_update():
+    """GUIDE.md §7: on Windows, 0.0.3 and older update once with `py -m play_pipeline
+    update` (their typed update ran pip from inside the running .exe); from 0.0.4
+    on, the typed command. On macOS the typed command for every version."""
+    releases = older_releases()
+    if not releases:
+        raise Skip(f"no release tag older than main's {MAIN}")
+    failed = []
+    for prev in releases:
+        print(f"\n--- v{prev} -> {MAIN}", flush=True)
+        try:
+            clean()
+            pip("install", f"git+https://github.com/krish-dabhi45/Play-store-console-deployment-flow.git@v{prev}",
+                check=True)
+            assert [v for v, _ in installed()] == [prev], f"installed {installed()}, want {prev}"
+            ws, files = workspace()
+            documented_py_m = WIN and tuple(int(x) for x in prev.split(".")) <= (0, 0, 3)
+            cmd = [PY, "-m", "play_pipeline", "update"] if documented_py_m else [script(), "update"]
+            rc, out = sh(cmd, cwd=ws)
+            expect_upgraded(out, rc, script(), handed_off=WIN and not documented_py_m, old=prev)
+            untouched(ws, files)
+        except Exception as e:                      # noqa: BLE001 — try every release, then report
+            traceback.print_exc()
+            failed.append(f"v{prev}: {e}")
+    assert not failed, "; ".join(failed)
 
 
 if __name__ == "__main__":
@@ -339,7 +353,7 @@ if __name__ == "__main__":
     OLD = build_wheel("0.0.0")
     print(f"\nmain carries {MAIN}; the updater under test is this commit, installed as 0.0.0 ({OLD.name})")
     for s in (typed_upgrade, same_version, via_python, from_checkout_folder, dashboard_running,
-              pip_failure, editable, source_checkout, venv, user_install, previous_release_updates):
+              pip_failure, editable, source_checkout, venv, user_install, older_releases_update):
         s()
     clean()
     print(f"\n{'=' * 78}\nRESULTS ({'Windows' if WIN else sys.platform}, Python {sys.version.split()[0]})")

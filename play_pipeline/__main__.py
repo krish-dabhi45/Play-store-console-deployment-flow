@@ -210,6 +210,17 @@ def _path_hint(folder: str) -> str:
             f"then open a new terminal. Until then, run `{fallback}` instead.")
 
 
+def _run_installed(*args: str) -> subprocess.CompletedProcess:
+    """This interpreter on the INSTALLED package, e.g. ("-m", "play_pipeline",
+    "--version"). `-c` and `-m` put the working directory first on sys.path, and the
+    user's folder can hold a play_pipeline checkout: macos-latest run 35991651633,
+    pip installed 0.0.4 and update reported the checkout's 0.0.5. A new empty folder
+    has nothing in it to stand in for the install."""
+    import tempfile
+    with tempfile.TemporaryDirectory(prefix="play-pipeline-check-") as empty:
+        return subprocess.run([sys.executable, *args], cwd=empty, capture_output=True, text=True)
+
+
 def update(force: bool, handed_off: bool = False) -> int:
     kind, where = _install_kind()
     if kind == "source":
@@ -240,15 +251,13 @@ def update(force: bool, handed_off: bool = False) -> int:
               f"clone the repo, this machine needs GitHub access: `git ls-remote "
               f"{_REPO.removeprefix('git+')} HEAD` must print a commit hash.", file=sys.stderr)
         # pip does not roll back a removal that fails part-way: check the package survived.
-        if subprocess.run([sys.executable, "-c", "import play_pipeline"],
-                          capture_output=True).returncode:
+        if _run_installed("-c", "import play_pipeline").returncode:
             print("The failed pip run removed the installed package. Reinstall it:\n"
                   f"  {_quoted(sys.executable)} -m pip install --force-reinstall --no-deps "
                   f"{''.join(u + ' ' for u in user)}\"{_REPO}\"",
                   file=sys.stderr)
         return rc
-    new = subprocess.run([sys.executable, "-m", "play_pipeline", "--version"],
-                         capture_output=True, text=True).stdout.strip()
+    new = _run_installed("-m", "play_pipeline", "--version").stdout.strip()
     print(f"was play-pipeline {__version__}, now {new or '?'}")
     if new == f"play-pipeline {__version__}":
         print("Same version as before: main has no newer release, or pip reused a cached build "
