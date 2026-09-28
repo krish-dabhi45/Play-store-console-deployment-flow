@@ -371,8 +371,9 @@ def test_the_form_carries_every_app_content_answer():
     html = (ROOT / "deploy" / "dashboard" / "templates" / "index.html").read_text()
     controls = set(re.findall(r'data-field="app_content\.(\w+)"', html))
     assert set(InputAppContent.model_fields) == controls
-    select = re.search(r'<select data-field="app_content.uses_advertising_id">(.*?)</select>', html).group(1)
-    assert re.findall(r'value="(\w*)"', select) == ["", "false", "true"]
+    for key in ("contains_ads", "uses_advertising_id"):         # "" = not answered, never a guess
+        select = re.search(rf'<select data-field="app_content.{key}">(.*?)</select>', html).group(1)
+        assert re.findall(r'value="(\w*)"', select) == ["", "false", "true"], key
 
 
 def test_a_second_dashboard_on_the_same_port_is_refused(capsys):

@@ -215,7 +215,7 @@ def test_the_default_data_safety_is_no_and_never_warns(raw, capsys):
     input that records no collected or shared data has nothing unset or to warn about."""
     from deploy.input_validator import data_safety_gap
 
-    raw["app_content"] = {}
+    raw["app_content"] = {"contains_ads": True}
     raw["data_safety"] = {"collected": [{"data_type": "Approximate location", "collected": False,
                                          "shared": False, "purpose": ["App functionality"],
                                          "optional": False}]}
@@ -227,7 +227,7 @@ def test_the_default_data_safety_is_no_and_never_warns(raw, capsys):
 def test_no_data_declaration_against_recorded_collection_is_blocked(raw):
     """2026-09-24, com.kerf.cutlist: the input recorded crash logs as collected, and
     the run declared 'collects and shares no user data' to Google anyway."""
-    raw["app_content"] = {}
+    raw["app_content"] = {"contains_ads": True}
     raw["data_safety"] = {"collected": [{"data_type": "Crash logs", "collected": True,
                                          "shared": False, "purpose": ["App functionality"],
                                          "optional": True}]}
@@ -236,7 +236,7 @@ def test_no_data_declaration_against_recorded_collection_is_blocked(raw):
     f = next(f for f in e.value.findings if f.code == "data_safety.contradicts_collected")
     assert f.field == "app_content.collects_user_data" and "'Crash logs'" in f.message
     validate_input(raw, DeployConfig())                  # a listing-only run sends no declaration
-    raw["app_content"] = {"collects_user_data": True}
+    raw["app_content"] = {"contains_ads": True, "collects_user_data": True}
     validate_input(raw, DeployConfig(), full_run=True)   # opted in: left for the console, not blocked
 
 
@@ -317,6 +317,18 @@ def test_a_full_run_requires_a_privacy_policy_but_manufacture_does_not(raw):
     with pytest.raises(InputBlocked) as e:
         validate_input(raw, DeployConfig(), full_run=True)
     assert {f.code: f.field for f in e.value.findings} == {"privacy.missing": "urls.privacy_policy_url"}
+
+
+def test_a_full_run_requires_the_ads_answer_and_never_assumes_one(raw):
+    """contains_ads defaulted to True, so an app without ads was declared to Google
+    as showing ads unless the input said otherwise."""
+    del raw["app_content"]["contains_ads"]
+    assert validate_input(raw, DeployConfig())                  # listing-only stays legal
+    with pytest.raises(InputBlocked) as e:
+        validate_input(raw, DeployConfig(), full_run=True)
+    assert {f.code: f.field for f in e.value.findings} == {"ads.missing": "app_content.contains_ads"}
+    raw["app_content"]["contains_ads"] = False
+    assert validate_input(raw, DeployConfig(), full_run=True).app_content.contains_ads is False
 
 
 def test_a_full_run_refuses_a_privacy_policy_that_is_not_a_url(raw):

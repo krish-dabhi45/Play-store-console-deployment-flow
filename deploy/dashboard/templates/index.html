@@ -90,7 +90,7 @@
 
 <details id="sec-content"><summary>App content declarations <small>— in Play Console's order</small></summary><div class="grid">
   <label class="radio"><input type="checkbox" data-field="app_content.sign_in_required"> Sign-in required (app access)</label>
-  <label class="radio"><input type="checkbox" data-field="app_content.contains_ads" checked> Contains ads</label>
+  <label>Ads *<select data-field="app_content.contains_ads"><option value="">Choose…</option><option value="false">No ads</option><option value="true">Contains ads</option></select><span class="field-msg"></span></label>
   <label>Advertising ID<select data-field="app_content.uses_advertising_id"><option value="">Read from the .aab manifest</option><option value="false">Not used (declare "No")</option><option value="true">Used (declare in the console)</option></select><span class="field-msg"></span></label>
   <label class="radio"><input type="checkbox" data-field="app_content.rate_content_all_no" checked> Content rating: all "No"</label>
   <label class="radio"><input type="checkbox" data-field="app_content.collects_user_data"> Collects user data (data safety)</label>

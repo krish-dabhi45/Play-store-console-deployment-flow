@@ -165,10 +165,10 @@ play-pipeline update
 keeps the old code. Stop it (step 2) and start `play-pipeline` again.
 
 `update` ends when the update does, with pip's exit code, on macOS and on Windows
-from 0.0.6. A Windows machine on 0.0.4 or 0.0.5 still runs its old updater once: it
-returns at once and the update is done when `was play-pipeline …, now …` appears
-below the prompt. A Windows machine on 0.0.3 or older updates once with
-`py -m play_pipeline update` instead ([GUIDE.md §7](GUIDE.md)). A `--user` install
+from 0.0.6. A Windows machine on 0.0.5 or older updates once with
+`py -m play_pipeline update` instead: typed as `play-pipeline update`, its old
+updater either fails (0.0.3 and older) or leaves the window looking stuck (0.0.4,
+0.0.5) ([GUIDE.md §7](GUIDE.md)). A `--user` install
 is updated with `--user` and stays where it is.
 
 | `update` prints | Do |

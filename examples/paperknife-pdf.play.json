@@ -33,6 +33,7 @@
     "privacy_policy_url": "https://paperknife.tools/privacy"
   },
   "app_content": {
+    "contains_ads": true,
     "collects_user_data": true
   },
   "release": {

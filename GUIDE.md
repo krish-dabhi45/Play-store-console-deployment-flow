@@ -365,7 +365,7 @@ playconsole`, §5), from your input's `app_content` block and `urls.privacy_poli
 | Console App-content task | Input field | Sent |
 |---|---|---|
 | Privacy policy | `urls.privacy_policy_url` | the URL — **required**: `run` and the dashboard's Deploy refuse to start without it (`privacy.missing`), before manufacture |
-| Ads | `app_content.contains_ads` | yes / no — **default yes** |
+| Ads | `app_content.contains_ads` | yes / no — **required, no default**: `run` and the dashboard's Deploy refuse to start without it (`ads.missing`) |
 | Advertising ID | `app_content.uses_advertising_id` (dashboard: App content -> Advertising ID) | **default: read from `release.aab_path`** — "No" when no module manifest declares `com.google.android.gms.permission.AD_ID`. `false` with a bundle that declares it is blocked (`ad_id.contradicts_bundle`). `true` (or no bundle and no answer) leaves it for the console, with a note |
 | App category | `app.category` | the category, as given in the input |
 | Contact details | `contact.email/website/phone` | as given |
@@ -486,7 +486,7 @@ LLM turns into the listing. Real, runnable examples ship in `examples/`
   },
   "data_safety": { "collected": [] },         // or add csv_path + answers (§5.2)
   "app_content": {                            // App content declarations (§5.2a) — your ground truth
-    "contains_ads": true,                     // default yes
+    "contains_ads": true,                     // required: true = shows ads, false = none
     "target_age_bands": ["13_15", "16_17", "18_PLUS"],   // default: everyone 13 and up
     "sign_in_required": false,
     "has_financial_features": false,
@@ -650,17 +650,19 @@ a process holds it open, and up to 0.0.5 our own process did: Python's
 to `play-pipeline.exe.<pid>.old` and pip writes a new one. The next `play-pipeline`
 start deletes the `.old` file.
 
-**Windows, installed version 0.0.3 or older:** use `py -m play_pipeline update`, with
+**Windows, installed version 0.0.5 or older:** use `py -m play_pipeline update`, with
 every dashboard closed, for the update that brings you to 0.0.6. `update` runs the
-code already installed, and up to 0.0.3 that code ran pip from inside the running
-`play-pipeline.exe`. That failed with `[WinError 32]` and left the package removed
-(next section but one).
+code already installed, so this one update cannot use 0.0.6's fix:
+- typed as `play-pipeline update`, 0.0.3 and older ran pip from inside the running
+  `play-pipeline.exe`. That failed with `[WinError 32]` and left the package removed
+  (next section but one).
+- typed as `play-pipeline update`, 0.0.4 and 0.0.5 hand pip to a background
+  `python.exe` and exit. The prompt comes back at once, pip's output prints under
+  it, and when the update ends no new prompt is drawn, so the window looks stuck
+  until you press Enter or Ctrl+C.
 
-**Windows, installed version 0.0.4 or 0.0.5:** `play-pipeline update` works, but
-that one update runs the old code: it hands pip to a background `python.exe`, your
-prompt returns at once, and the update is done at the line `was play-pipeline …,
-now …` printed below it. Close every dashboard first. From 0.0.6 on, the command
-waits for the update.
+`py -m` starts `python.exe` rather than `play-pipeline.exe`, so none of these
+versions hands off: pip runs in the foreground and the command ends with it.
 
 **Windows, a dashboard started by 0.0.5 or older still running:** it holds the
 `.exe` open, so `update` refuses with `Nothing was changed. … is held open by

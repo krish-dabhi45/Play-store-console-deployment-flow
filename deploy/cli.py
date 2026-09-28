@@ -330,7 +330,8 @@ def _content_args(inp) -> list[str]:
     args: list[str] = []
     if inp.urls.privacy_policy_url:
         args += ["--privacy-policy", inp.urls.privacy_policy_url]
-    args += ["--ads", "yes" if ac.contains_ads else "no"]
+    if ac.contains_ads is not None:
+        args += ["--ads", "yes" if ac.contains_ads else "no"]
     if advertising_id_use(inp) is False:
         args += ["--no-advertising-id"]
     if inp.app.category:

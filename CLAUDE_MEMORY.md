@@ -380,10 +380,11 @@ App inputs (`apps/<name>/input.json`):
   reachability is checked via `/json/version`.
 - Chrome 136+ ignores `--remote-debugging-port` on the default profile.
 - On Windows, `play-pipeline update` can't replace the running `play-pipeline.exe`:
-  - The update hands pip to `python.exe` from an empty temp folder.
+  - From 0.0.6 the update runs pip in the foreground and ends with it (0.0.4/0.0.5 handed it off).
   - It moves the running `.exe` aside first, and old `.exe.<pid>.old` files are
     cleaned on the next start.
-  - Machines on 0.0.3 or older must update once with `py -m play_pipeline update`.
+  - Machines on 0.0.5 or older must update once with `py -m play_pipeline update`
+    (typed, 0.0.4/0.0.5 hand pip to a background process and the window looks stuck).
 - On Windows, python.org's installer leaves `Scripts\` off PATH, which is why
   `play-pipeline` shows as "not recognized". `py -m play_pipeline` always works.
 - On Windows the relay must be started detached (a new process group). Signal
