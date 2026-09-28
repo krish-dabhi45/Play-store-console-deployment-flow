@@ -376,6 +376,16 @@ def test_the_form_carries_every_app_content_answer():
         assert re.findall(r'value="(\w*)"', select) == ["", "false", "true"], key
 
 
+def test_the_dashboard_shows_and_sends_the_recorded_data_types():
+    """data_safety.collected rode along unseen from an imported input: an entry marked
+    collected kept Data safety from being answered "No", and the form had no control
+    to see or clear it (Quill Notes, Purchase history)."""
+    html = (ROOT / "deploy" / "dashboard" / "templates" / "index.html").read_text()
+    js = (ROOT / "deploy" / "dashboard" / "static" / "app.js").read_text()
+    assert 'data-field="data_safety.collected"' in html and 'id="ds-collected"' in html
+    assert re.search(r'collected: box\(i, "collected"\), shared: box\(i, "shared"\)', js)
+
+
 def test_a_second_dashboard_on_the_same_port_is_refused(capsys):
     """Two real dashboards: the second must get the message, never share the port
     (Windows SO_REUSEADDR allowed exactly that) and never a traceback."""

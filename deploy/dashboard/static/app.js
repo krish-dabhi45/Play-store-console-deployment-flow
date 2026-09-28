@@ -5,7 +5,7 @@ const field = (df) =>
   document.querySelector(`input[data-field="${df}"], select[data-field="${df}"], textarea[data-field="${df}"]`);
 const commas = (s) => (s || "").split(",").map((x) => x.trim()).filter(Boolean);
 
-let BASE = {};          // last loaded input — keeps fields the form doesn't cover (data_safety.collected/answers)
+let BASE = {};          // last loaded input — keeps fields the form doesn't cover (data_safety.answers)
 
 /* ---------- list rows (features / changelog / screenshots) ---------- */
 function addRow(list, value) {
@@ -32,7 +32,10 @@ function buildInput() {
   const tri = (df) => ({ true: true, false: false }[v(df)] ?? null);   // "" = not answered
   const bands = $$("[data-band]").filter((c) => c.checked).map((c) => c.dataset.band);
   const uf = v("release.user_fraction");
-  const ds = { ...(BASE.data_safety || {}), collected: (BASE.data_safety || {}).collected || [] };
+  const box = (i, k) => !!$(`#ds-collected input[data-i="${i}"][data-k="${k}"]`)?.checked;
+  const collected = ((BASE.data_safety || {}).collected || [])
+    .map((f, i) => ({ ...f, collected: box(i, "collected"), shared: box(i, "shared") }));
+  const ds = { ...(BASE.data_safety || {}), collected };
   if (v("data_safety.csv_path")) ds.csv_path = v("data_safety.csv_path"); else delete ds.csv_path;
   return {
     app: {
@@ -100,6 +103,13 @@ function fillForm(o) {
   const bands = ac.target_age_bands || ["13_15", "16_17", "18_PLUS"];
   $$("[data-band]").forEach((c2) => (c2.checked = bands.includes(c2.dataset.band)));
   set("data_safety.csv_path", (o.data_safety || {}).csv_path);
+  // Shown and editable: it decides whether Data safety is answered "No", so it must
+  // never ride along unseen from an imported input.
+  const tick = (i, k, f) =>
+    `<label class="radio"><input type="checkbox" data-i="${i}" data-k="${k}"${f[k] ? " checked" : ""}> ${k[0].toUpperCase() + k.slice(1)}</label>`;
+  $("#ds-collected").innerHTML = ((o.data_safety || {}).collected || []).map((f, i) =>
+    `<div class="row"><span style="flex:1">${esc(f.data_type || "?")}</span>${tick(i, "collected", f)}${tick(i, "shared", f)}</div>`
+  ).join("") || `<small>None recorded.</small>`;
   set("media.icon", m.icon); set("media.featureGraphic", m.featureGraphic);
   setList("phone", m.phoneScreenshots); setList("seven", m.sevenInchScreenshots);
   setList("ten", m.tenInchScreenshots);
