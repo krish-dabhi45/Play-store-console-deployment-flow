@@ -32,6 +32,9 @@
   "urls": {
     "privacy_policy_url": "https://keyring.tools/privacy"
   },
+  "app_content": {
+    "contains_ads": true
+  },
   "release": {
     "track": "production",
     "aab_path": null,

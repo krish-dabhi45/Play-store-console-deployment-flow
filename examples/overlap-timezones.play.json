@@ -36,6 +36,7 @@
     "privacy_policy_url": "https://overlap.team/privacy"
   },
   "app_content": {
+    "contains_ads": true,
     "collects_user_data": true
   },
   "release": {

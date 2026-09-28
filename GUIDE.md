@@ -365,7 +365,7 @@ playconsole`, §5), from your input's `app_content` block and `urls.privacy_poli
 | Console App-content task | Input field | Sent |
 |---|---|---|
 | Privacy policy | `urls.privacy_policy_url` | the URL — **required**: `run` and the dashboard's Deploy refuse to start without it (`privacy.missing`), before manufacture |
-| Ads | `app_content.contains_ads` | yes / no — **default yes** |
+| Ads | `app_content.contains_ads` | yes / no — **required, no default**: `run` and the dashboard's Deploy refuse to start without it (`ads.missing`) |
 | Advertising ID | `app_content.uses_advertising_id` (dashboard: App content -> Advertising ID) | **default: read from `release.aab_path`** — "No" when no module manifest declares `com.google.android.gms.permission.AD_ID`. `false` with a bundle that declares it is blocked (`ad_id.contradicts_bundle`). `true` (or no bundle and no answer) leaves it for the console, with a note |
 | App category | `app.category` | the category, as given in the input |
 | Contact details | `contact.email/website/phone` | as given |
@@ -486,7 +486,7 @@ LLM turns into the listing. Real, runnable examples ship in `examples/`
   },
   "data_safety": { "collected": [] },         // or add csv_path + answers (§5.2)
   "app_content": {                            // App content declarations (§5.2a) — your ground truth
-    "contains_ads": true,                     // default yes
+    "contains_ads": true,                     // required: true = shows ads, false = none
     "target_age_bands": ["13_15", "16_17", "18_PLUS"],   // default: everyone 13 and up
     "sign_in_required": false,
     "has_financial_features": false,

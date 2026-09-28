@@ -56,7 +56,7 @@ function buildInput() {
     data_safety: ds,
     app_content: {
       ...(BASE.app_content || {}),
-      contains_ads: b("app_content.contains_ads"), target_age_bands: bands,
+      contains_ads: tri("app_content.contains_ads"), target_age_bands: bands,
       uses_advertising_id: tri("app_content.uses_advertising_id"),
       sign_in_required: b("app_content.sign_in_required"),
       has_financial_features: b("app_content.has_financial_features"),
@@ -92,10 +92,11 @@ function fillForm(o) {
   set("release.version_codes", (r.version_codes || [1]).join(", ")); set("release.name", r.name);
   set("release.aab_path", r.aab_path); set("release.user_fraction", r.user_fraction);
   chk("release.all_countries", r.all_countries);
-  for (const k of ["contains_ads", "sign_in_required", "has_financial_features",
+  for (const k of ["sign_in_required", "has_financial_features",
                    "has_health_features", "is_government_app", "collects_user_data",
                    "rate_content_all_no"]) chk("app_content." + k, ac[k]);
-  set("app_content.uses_advertising_id", ac.uses_advertising_id == null ? "" : String(ac.uses_advertising_id));
+  for (const k of ["contains_ads", "uses_advertising_id"])
+    set("app_content." + k, ac[k] == null ? "" : String(ac[k]));
   const bands = ac.target_age_bands || ["13_15", "16_17", "18_PLUS"];
   $$("[data-band]").forEach((c2) => (c2.checked = bands.includes(c2.dataset.band)));
   set("data_safety.csv_path", (o.data_safety || {}).csv_path);

@@ -176,6 +176,10 @@ def _value_findings(raw: dict, cfg: DeployConfig, skip: set[str],
         elif not url.startswith(("https://", "http://")):
             findings.append(Finding("urls.privacy_policy_url", "privacy.not_a_url",
                                     f"must start with https:// (or http://), got {url!r}"))
+    if full_run and ok("app_content.contains_ads") and sect("app_content").get("contains_ads") is None:
+        findings.append(Finding("app_content.contains_ads", "ads.missing",
+                                "is required: answer Play Console's Ads declaration (App content -> "
+                                "Ads) with true if the app shows ads, false if it does not"))
     ds = sect("data_safety")
     csv_path, answers = ds.get("csv_path"), ds.get("answers")
     # The app stage answers Data safety "No data collected or shared" unless

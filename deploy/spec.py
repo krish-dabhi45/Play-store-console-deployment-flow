@@ -192,7 +192,9 @@ class InputAppContent(_In):
     guide §5). The tool only carries the "no / none" side of the four declarations
     below (only that was captured), so setting one True means "the app HAS this" and
     the flow leaves it for you to fill in the console rather than sending a guess."""
-    contains_ads: bool = True                # --ads yes | no (default: the app shows ads)
+    # --ads yes | no. No default: it is a declaration to Google, so a full run refuses
+    # an input that does not answer it (input_validator, ads.missing).
+    contains_ads: bool | None = None
     # Advertising ID declaration. None (default) = read it from release.aab_path: "No"
     # (--no-advertising-id) is sent when no manifest in the bundle declares
     # com.google.android.gms.permission.AD_ID. True = the app uses it; only the "No"
