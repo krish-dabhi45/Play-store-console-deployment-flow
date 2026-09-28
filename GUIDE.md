@@ -650,17 +650,19 @@ a process holds it open, and up to 0.0.5 our own process did: Python's
 to `play-pipeline.exe.<pid>.old` and pip writes a new one. The next `play-pipeline`
 start deletes the `.old` file.
 
-**Windows, installed version 0.0.3 or older:** use `py -m play_pipeline update`, with
+**Windows, installed version 0.0.5 or older:** use `py -m play_pipeline update`, with
 every dashboard closed, for the update that brings you to 0.0.6. `update` runs the
-code already installed, and up to 0.0.3 that code ran pip from inside the running
-`play-pipeline.exe`. That failed with `[WinError 32]` and left the package removed
-(next section but one).
+code already installed, so this one update cannot use 0.0.6's fix:
+- typed as `play-pipeline update`, 0.0.3 and older ran pip from inside the running
+  `play-pipeline.exe`. That failed with `[WinError 32]` and left the package removed
+  (next section but one).
+- typed as `play-pipeline update`, 0.0.4 and 0.0.5 hand pip to a background
+  `python.exe` and exit. The prompt comes back at once, pip's output prints under
+  it, and when the update ends no new prompt is drawn, so the window looks stuck
+  until you press Enter or Ctrl+C.
 
-**Windows, installed version 0.0.4 or 0.0.5:** `play-pipeline update` works, but
-that one update runs the old code: it hands pip to a background `python.exe`, your
-prompt returns at once, and the update is done at the line `was play-pipeline …,
-now …` printed below it. Close every dashboard first. From 0.0.6 on, the command
-waits for the update.
+`py -m` starts `python.exe` rather than `play-pipeline.exe`, so none of these
+versions hands off: pip runs in the foreground and the command ends with it.
 
 **Windows, a dashboard started by 0.0.5 or older still running:** it holds the
 `.exe` open, so `update` refuses with `Nothing was changed. … is held open by

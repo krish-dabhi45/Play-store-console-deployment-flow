@@ -36,8 +36,8 @@ RESULTS: list[tuple[str, str]] = []
 
 
 def sh(cmd, cwd=NEUTRAL, env=None, timeout=900, check=False) -> tuple[int, str]:
-    """Run, merge stdout+stderr, echo it. communicate() reads to EOF, so on
-    Windows this also waits for a handed-off update, which inherits the pipe."""
+    """Run, merge stdout+stderr, echo it. communicate() reads to EOF, so it also
+    waits for any process the command left running with the pipe."""
     shown = " ".join(str(c) for c in cmd)
     print(f"\n$ {shown}   (cwd {cwd})", flush=True)
     p = subprocess.run([str(c) for c in cmd], cwd=cwd, env=env, timeout=timeout,
@@ -139,16 +139,16 @@ def no_leftovers(cmd: Path, py=PY) -> None:
     assert tilde == [], f"pip left {tilde} in {cmd.parent.parent}"
 
 
-def expect_upgraded(out: str, rc: int, cmd: Path, *, handed_off: bool, py=PY, old="0.0.0",
+def expect_upgraded(out: str, rc: int, cmd: Path, *, py=PY, old="0.0.0",
                     leftovers_checked=True) -> None:
     assert "WinError 32" not in out, "pip hit the locked play-pipeline.exe"
-    if not handed_off:
-        assert "Failed to remove contents in a temporary directory" not in out, \
-            "pip moved the running .exe and could not clean it up"
-    if handed_off:
-        assert re.search(r"continues in .+ \(pid \d+\)", out), "no hand-off to python.exe"
-    else:
-        assert "continues in" not in out, "handed off where it should run pip itself"
+    assert "Failed to remove contents in a temporary directory" not in out, \
+        "pip moved the running .exe and could not clean it up"
+    # A hand-off (0.0.4/0.0.5 typed on Windows) exits before pip does: in a console the
+    # prompt returns at once and the window looks stuck after the update. Through
+    # this script's pipe that is invisible (communicate() waits for EOF), so its
+    # message is what fails the check.
+    assert "continues in" not in out, "handed pip to a background process"
     assert rc == 0, f"exit {rc}"
     assert f"was play-pipeline {old}, now play-pipeline {MAIN}" in out, f"no 'was {old}, now {MAIN}' line"
     have = installed(py)
@@ -187,7 +187,7 @@ def typed_upgrade():
     pip("install", OLD, check=True)
     ws, files = workspace()
     rc, out = sh([script(), "update"], cwd=ws)
-    expect_upgraded(out, rc, script(), handed_off=False)
+    expect_upgraded(out, rc, script())
     untouched(ws, files)
 
 
@@ -210,7 +210,7 @@ def via_python():
     pip("install", OLD, check=True)
     ws, files = workspace()
     rc, out = sh([PY, "-m", "play_pipeline", "update"], cwd=ws)
-    expect_upgraded(out, rc, script(), handed_off=False)
+    expect_upgraded(out, rc, script())
     untouched(ws, files)
 
 
@@ -220,7 +220,7 @@ def from_checkout_folder():
     pip("install", OLD, check=True)
     rc, out = sh([script(), "update"], cwd=CHECKOUT)
     assert "source checkout" not in out, "the update ran the checkout's code, not the install"
-    expect_upgraded(out, rc, script(), handed_off=False)
+    expect_upgraded(out, rc, script())
 
 
 @scenario("update while a dashboard of this version runs: goes through, the dashboard keeps running")
@@ -243,7 +243,7 @@ def dashboard_running():
             raise AssertionError("dashboard did not come up")
         rc, out = sh([script(), "update"], cwd=ws)
         # the dashboard's launcher still runs the renamed .exe: it can go only once it stops
-        expect_upgraded(out, rc, script(), handed_off=False, leftovers_checked=False)
+        expect_upgraded(out, rc, script(), leftovers_checked=False)
         assert "Restart any running dashboard" in out
         running = json.loads(urllib.request.urlopen(api, timeout=5).read())["version"]
         assert running == "0.0.0", f"the running dashboard reports {running}, want its own 0.0.0"
@@ -273,7 +273,7 @@ def exe_held_open():
         holder.kill()
         holder.wait(30)
     rc, out = sh([script(), "update"])                  # released: now it goes through
-    expect_upgraded(out, rc, script(), handed_off=False)
+    expect_upgraded(out, rc, script())
 
 
 @scenario("pip cannot clone the repo (no GitHub access): install left intact")
@@ -325,7 +325,7 @@ def venv():
     pip("install", OLD, py=vpy, check=True)
     vscript = script(py_scripts=env_dir / ("Scripts" if WIN else "bin"))
     rc, out = sh([vscript, "update"])
-    expect_upgraded(out, rc, vscript, handed_off=False, py=vpy)
+    expect_upgraded(out, rc, vscript, py=vpy)
     assert installed() == [], "the venv update leaked into the base interpreter"
 
 
@@ -336,7 +336,7 @@ def user_install():
     uscript = script(user_scheme())
     assert uscript.exists(), f"--user install did not put the command at {uscript}"
     rc, out = sh([uscript, "update"])
-    expect_upgraded(out, rc, uscript, handed_off=False)
+    expect_upgraded(out, rc, uscript)
     have = installed()
     usersite = os.path.normcase(sysconfig.get_path("purelib", user_scheme()))
     assert all(os.path.normcase(loc).startswith(usersite) for _, loc in have), \
@@ -353,9 +353,10 @@ def older_releases() -> list[str]:
 
 @scenario("every older release, installed from its tag, updates to main the way the docs say")
 def older_releases_update():
-    """GUIDE.md §7: on Windows, 0.0.3 and older update once with `py -m play_pipeline
-    update` (their typed update ran pip from inside the running .exe); from 0.0.4
-    on, the typed command. On macOS the typed command for every version."""
+    """GUIDE.md §7: on Windows, 0.0.5 and older update once with `py -m play_pipeline
+    update` (typed, 0.0.3 and older ran pip from inside the running .exe and 0.0.4/
+    0.0.5 handed it to a background python.exe); from 0.0.6 on, the typed command.
+    On macOS the typed command for every version."""
     releases = older_releases()
     if not releases:
         raise Skip(f"no release tag older than main's {MAIN}")
@@ -369,11 +370,10 @@ def older_releases_update():
             assert [v for v, _ in installed()] == [prev], f"installed {installed()}, want {prev}"
             ws, files = workspace()
             v = tuple(int(x) for x in prev.split("."))
-            documented_py_m = WIN and v <= (0, 0, 3)
+            documented_py_m = WIN and v <= (0, 0, 5)
             cmd = [PY, "-m", "play_pipeline", "update"] if documented_py_m else [script(), "update"]
             rc, out = sh(cmd, cwd=ws)
-            # 0.0.4 and 0.0.5 hand pip to python.exe on Windows (their own updater)
-            expect_upgraded(out, rc, script(), handed_off=WIN and (0, 0, 4) <= v <= (0, 0, 5), old=prev)
+            expect_upgraded(out, rc, script(), old=prev)
             untouched(ws, files)
         except Exception as e:                      # noqa: BLE001 — try every release, then report
             traceback.print_exc()
